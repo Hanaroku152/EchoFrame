@@ -11,7 +11,7 @@
 [![Java 17](https://img.shields.io/badge/Java-17-orange.svg)](pom.xml)
 [![Vue 3](https://img.shields.io/badge/Vue-3-42b883.svg)](front/package.json)
 
-[界面预览](#界面预览) · [系统概览](#系统概览) · [快速开始](#快速开始) · [文档导航](#文档导航)
+[界面预览](#界面预览) · [系统概览](#系统概览) · [快速开始](#快速开始) · [开发与测试](#开发与测试) · [文档导航](#文档导航) · [参与贡献](#参与贡献)
 
 </div>
 
