@@ -73,3 +73,24 @@ SSE 代理需关闭缓存和缓冲，读取超时应大于服务端 60 秒的订
 房间增量广播使用 `type=5, data=[...]` 批次，每条记录保留原 `bulletId`、`userId`、`text` 和 `playbackTime`。前端一次追加批次中的列表数据，将他人弹幕交给播放器批量追加；同批包含自己的弹幕时继续使用现有发送回显标记。前端仍可接收旧 `type=2` 单条消息。历史弹幕获取、去重合并及一秒等待的发送确认机制在本次房间合批中没有重做。
 
 默认窗口 100 ms、最多 50 条、最多 16384 字节（整个 JSON 帧的 UTF-8 大小），任一条件达到即发送；字节上限不足以放入下一条时先发出当前批次。第一条启动计时，后续消息不会不断延长等待。在线人数、登录失效和错误通知不等待合批。对应业务后端环境变量为 `TIANMU_DANMAKU_BATCH_WINDOW_MS`（1–500）、`TIANMU_DANMAKU_BATCH_MAX_ITEMS`（1–1000）、`TIANMU_DANMAKU_BATCH_MAX_BYTES`（4096–65536），无效配置拒绝启动。新前端兼容旧后端；旧前端不认识批次协议，因此发布时先更新前端，再更新业务后端，并提示已打开旧页面的用户刷新。
+
+## GitHub Pages 静态体验版
+
+从仓库根目录进入 front，安装锁定依赖后构建和预览。建议使用 Node.js 22 或 24。
+
+```sh
+cd front
+npm ci
+npm run test:agent
+npm run build:pages
+npm run preview:pages
+```
+
+在线访问 [体验首页](https://hanaroku152.github.io/EchoFrame/)、[个人助手](https://hanaroku152.github.io/EchoFrame/#/agent) 或 [运行追踪](https://hanaroku152.github.io/EchoFrame/#/trace)。上面的预览命令使用本机 4173 端口，只监听回环地址，支持 MP4 分段读取。可通过 PORT 环境变量更改端口。体验版使用 /EchoFrame/ 和哈希路由，构建目录为 dist-pages。原有 npm run build 仍供后端站点使用。
+
+- 在个人助手选择“查询视频弹幕”，然后点“复述上轮结果”和“那前天呢？”。每轮的“查看执行过程”会定位到对应的 Trace。点击“新对话”可切换到片名更正、镜头概念或长表格案例。
+- src/pages/cases.json 和 spans.json 取自本地 Agent v6 RC1 验收，保留 14 段 DeepSeek Flash 演示记录。按场景组合，不保证每次跳转都源自同一个录制会话。显示的日期和性能数字属于录制时的环境。浏览器用加速节奏逐段播放，开启减少动态效果后直接显示结果。未匹配的提问只给出本地提示。
+- 公开样本仅提供合成业务数据、已审核的问答及脱敏执行指标。零调用且计量完整的记录按照验收用量补零。重新选样需要一并复核对话与 Span，排除凭据、认证头、身份字段、原始请求及私有推理正文。不得直接复制 target 下的原始日志。
+- 运行追踪支持切换示例、输入示例 Trace ID、下载当前示例和导入本地 JSON / JSONL。导入数据只驻留当前页面内存。上限为 8 MB、2000 个 Span。示例对话索引和回放进度在浏览器本地保存，可通过清除站点数据移除。
+- 体验版从 materials/videos 复制清单内的 12 段视频，使用本地封面和示例互动数据。访客无需注册。上传、真实发言、实时弹幕、在线账号及模型调用均不在体验范围内。公开发布前需核实所选素材的分发许可。
+- .github/workflows/pages.yml 仅允许手动触发。普通提交不会发布。更新体验版时，从默认分支手动运行 [EchoFrame Pages demo](https://github.com/Hanaroku152/EchoFrame/actions/workflows/pages.yml)。工作流仅上传 front/dist-pages。仓库更名时应同步修改项目路径和本地预览路径。

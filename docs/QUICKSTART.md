@@ -8,13 +8,14 @@
 
 | 方式 | 必要依赖 | 可选接入 |
 | --- | --- | --- |
+| [静态体验版](https://hanaroku152.github.io/EchoFrame/) | 浏览器，[本地构建](../README.md#在线体验)另需 Node.js 22 或 24 和 npm | 在浏览器回放 14 段问答与 Trace，无需登录或后端 |
 | Agent Demo | JDK 17、Maven 3.6.3+ | 无需模型 Key 或中间件 |
 | Trace Studio | Node.js 22、npm | 离线示例和文件导入无需后端；在线查询需登录网站 |
 | 完整视频社区 | JDK 17、Maven、Node.js、MySQL、Redis、MinIO、Elasticsearch（IK）、RocketMQ、Canal | 创作者 Agent 与模型服务 |
 | 真实创作者 Agent | 业务后端与登录、文本模型凭据；持久化模式另需 Agent 专用 MySQL、Redis 与私有对象存储 | 画面理解需 FFmpeg / ffprobe 与视觉模型；转写单独配置；Kafka / ClickHouse 用于可选 Trace 存储 |
 
 ```bash
-git clone --depth 1 https://github.com/blackirlsama/EchoFrame.git
+git clone --depth 1 https://github.com/Hanaroku152/EchoFrame.git
 cd EchoFrame
 ```
 
@@ -113,4 +114,3 @@ npm run serve
 | 前端 | 以开发服务器输出为准 |
 
 真实模式需配置数据库、登录、中间件及模型凭据，模型调用可能产生费用。前端代理和模型参数的配置分别见[前端说明](../front/README.md)、[Agent 说明](../agent/README.md)。容器部署可选择[独立 Agent 栈](../deploy/README.md)或[完整网站栈](../deploy/site/README.md)。
-
