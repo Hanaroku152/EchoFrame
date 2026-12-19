@@ -8,7 +8,7 @@
 
 | 方式 | 必要依赖 | 可选接入 |
 | --- | --- | --- |
-| [静态体验版](https://hanaroku152.github.io/EchoFrame/) | 浏览器，[本地构建](../README.md#在线体验)另需 Node.js 22 或 24 和 npm | 在浏览器回放 14 段问答与 Trace，无需登录或后端 |
+| [静态体验版](https://hanaroku152.github.io/EchoFrame/) | 浏览器，[本地构建](../front/README.md#github-pages-静态体验版)另需 Node.js 22 或 24 和 npm | 在浏览器回放 14 段问答与 Trace，无需登录或后端 |
 | Agent Demo | JDK 17、Maven 3.6.3+ | 无需模型 Key 或中间件 |
 | Trace Studio | Node.js 22、npm | 离线示例和文件导入无需后端；在线查询需登录网站 |
 | 完整视频社区 | JDK 17、Maven、Node.js、MySQL、Redis、MinIO、Elasticsearch（IK）、RocketMQ、Canal | 创作者 Agent 与模型服务 |
