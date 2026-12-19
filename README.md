@@ -1,92 +1,207 @@
 <div align="center">
 
-# EchoFrame
+<a href="https://hanaroku152.github.io/EchoFrame/"><img src="images/readme/echoframe.svg" width="296" alt="EchoFrame"></a>
 
-一个开源视频社区，支持分片投稿、实时弹幕和 AI 观众反馈分析。
+开源视频社区与创作者 AI 助手。看懂弹幕里的反馈，追踪回答背后的每一步。
 
-[进入网站](https://hanaroku152.github.io/EchoFrame/) · [试用助手](https://hanaroku152.github.io/EchoFrame/#/agent) · [查看 Trace](https://hanaroku152.github.io/EchoFrame/#/trace) · [技术实现](#技术实现) · [本地运行](docs/QUICKSTART.md)
+[在线体验](https://hanaroku152.github.io/EchoFrame/)　·　[AI 助手](https://hanaroku152.github.io/EchoFrame/#/agent)　·　[Trace Studio](https://hanaroku152.github.io/EchoFrame/#/trace)　·　[系统架构](#系统架构)　·　[快速开始](#快速开始)
 
 </div>
 
 [![EchoFrame 首页，浏览精选视频与分区推荐](images/readme/home.png)](https://hanaroku152.github.io/EchoFrame/)
 
-## 产品展示
+## 在线体验
 
-### 在线体验
+[打开播放页](https://hanaroku152.github.io/EchoFrame/#/video/1001)，在视频旁查看助手如何查询弹幕。进入创作者的个人空间，还能浏览同一作者的其他投稿和收藏。
 
-观众可以浏览视频、发弹幕、参与评论。创作者可以在播放页直接问助手「大家对哪一段有意见？」，再从报告里的时间点和原话回到视频核对。
+<p align="center">
+  <a href="images/readme/watch.png"><img width="54%" src="images/readme/watch.png" alt="播放页与随视频打开的助手"></a>
+  <a href="images/readme/profile.png"><img width="44%" src="images/readme/profile.png" alt="个人空间中的投稿与收藏"></a>
+</p>
 
-[打开播放页](https://hanaroku152.github.io/EchoFrame/#/video/1001)，试试 **查询视频弹幕 → 复述上轮结果 → 那前天呢？** 每条回答下方都能打开执行记录。
+### 创作者助手
 
-![播放页右侧的 AI 助手沿用当前视频回答追问](images/readme/watch.png)
+**「观众对哪一段有意见？」** 在会话中追问细节，或从反馈报告里的原话和时间点回到视频核对。
 
-网页版提供 12 段视频和 14 段脱敏问答回放，无需登录。投稿、互动、自由提问和生成新报告需要[运行完整网站](docs/QUICKSTART.md#方式三运行完整网站)。
+<p align="center">
+  <a href="images/readme/chat.png"><img width="47%" src="images/readme/chat.png" alt="助手继承上轮视频和日期"></a>
+  <a href="images/echoframe-assistant-current.jpg"><img width="51%" src="images/echoframe-assistant-current.jpg" alt="观众反馈报告中的时间点和原话"></a>
+</p>
 
-### 追问与追踪
+### Trace Studio
 
-昨天和前天的弹幕都是 **128 条**。助手是复述了旧答案，还是重新查了数据？点开 Trace，可以对比两次请求的视频编号、统计日期和工具返回值。
+从回答下方打开执行记录，查看模型读了哪些上下文、调用了哪些工具，以及首字和后续生成各用了多久。
 
 [![Trace Studio 的执行图、时间线和模型调用详情](images/readme/trace.png)](https://hanaroku152.github.io/EchoFrame/#/trace?traceId=c8f1bf3f81a1b449c0f9b525c43e2c32)
 
-## 技术实现
+> GitHub Pages 提供 12 段视频和 14 段脱敏问答回放，免登录。自由提问、生成新报告、投稿和互动需要运行完整网站。
 
-### 系统架构
+## 核心功能
 
-Vue 3 前端连接两个 Java 17 服务。视频社区负责内容、互动和权限，Agent 负责多轮决策与工具调用。助手通过业务接口读取授权数据，每轮执行都能按 Trace ID 回查。
+### 🧠 自适应决策与工具调用
+
+> 「刚才查了多少条？」可以复用结果。「那前天呢？」只沿用视频和指标，按新日期重新查询。
+
+- **联合识别** — 用一次模型请求识别主意图、关联任务和缺失信息。服务端校验意图候选和澄清问题，再决定下一步。
+- **追问解析** — 先确定用户指的是哪个视频，再判断能否复用结果。复述前重新核对权限、目标和查询凭据，条件不足时向用户澄清。
+- **执行预算** — 分别限制工具连续失败次数、模型调用次数和总时长。调用前预留 Token，返回后按实际用量结算。
+
+### 🧩 上下文工程与记忆
+
+> 追问一个概念可能只需要上轮主题，要求逐字复述时则要保留原文。
+
+- **按需选择** — 独立问题跳过历史，追问按需带入主题、示例或原文。无法确认来源时保留可见对话，避免误删依据。
+- **动态压缩** — 先为回答留出空间，再按剩余预算精简输入。持久化会话按完整问答对规划历史摘要，遇到轮次缺口就停止。
+- **长期记忆** — 跨会话偏好单独管理。即使向量检索命中旧记录，已修改或删除的版本也不能作为当前事实。
+- **稳定前缀** — 将固定指令与每轮变化的材料分开组织，增加重复请求命中模型前缀缓存的机会。
+
+### 🎬 视频理解与观众反馈
+
+> 创作者可以从报告里的一个观点，回到观众原话和对应的播放位置。
+
+- **多源取证** — 在授权范围内固定评论和弹幕快照，保留原文、来源与回复关系。视频侧提供采样画面和可选的语音转写。
+- **代表材料筛选** — 小批量反馈直接阅读。超出预算时，先聚类和筛选主评论与弹幕，再关联入选评论的回复。
+- **报告核验** — 生成报告后核对主题、引用与计数。报告标明采样位置和转写情况，让读者区分观众描述与画面证据。
+
+### 🔍 Trace Studio
+
+> 一次回答慢在哪里？沿着执行时间线，可以把工具等待、模型首字和后续生成分开看。
+
+- **执行链路** — 用 Trace ID 串联任务准备、模型请求、工具调用和结果交付，可切换执行顺序与父子关系。
+- **上下文构成** — 选中一次模型请求，查看系统指令、工具定义和会话材料各占多少输入空间。
+- **耗时与用量** — 对照首 Token 延迟、后续生成耗时和输入输出 Token 数，定位耗时最长的调用。
+
+### ⚡ 实时弹幕与异步写入
+
+> 房间里的观众可以先看到弹幕，刷新后的回看列表可能稍晚更新。
+
+- **房间广播** — Netty 维护 WebSocket 连接。RocketMQ 接收消息后，房间广播无需等待数据库提交。
+- **按视频调度** — 消费端为不同视频分配写入队列，按批次提交，减少热门视频集中写入时的数据库往返。
+- **幂等消费** — 写入前按弹幕 ID 核对重复投递。事务提交后，Canal 再将变更同步到 Redis 回看缓存。
+
+### 📦 视频上传与内容检索
+
+> 上传中断可以续传。合并任务超时后，即使旧任务恢复，也不能覆盖新任务的结果。
+
+- **分片续传** — 上传会话绑定用户，记录已完成的分片。重试已完成的合并请求时，直接返回原视频地址。
+- **并发合并** — 在短事务内领取租约并递增版本号 `fence`，释放数据库锁后再由 MinIO 合并对象。提交时复查版本与租约。
+- **增量索引** — Canal 订阅 MySQL Binlog，异步更新 Elasticsearch 中的视频与用户索引。投稿无需等待索引刷新。
+
+## 系统架构
+
+视频社区采用模块化单体，负责内容、互动和权限。Agent 作为独立服务运行，通过业务接口读取当前用户有权访问的数据。
 
 ```mermaid
 flowchart LR
-    UI[Vue 3] -->|HTTP| API[视频社区]
-    UI -->|WebSocket| WS[Netty 弹幕服务]
-    UI -->|HTTP / SSE| Agent[创作者 Agent]
-    Agent -->|授权查询| API
-    Agent -->|生成与工具选择| LLM[大模型]
-    WS --> MQ[RocketMQ]
-    MQ -->|批量写入| DB[(MySQL)]
-    API --> DB
-    API --> Store[(MinIO)]
-    DB -->|Canal| Cache[(Redis)]
+    UI["Vue 3 视频社区"] --> Gateway["Nginx"]
+    Gateway -->|HTTP| Business["Spring Boot 业务服务"]
+    Gateway -->|WebSocket| Live["Netty 弹幕服务"]
+    Gateway -->|HTTP / SSE| Agent["Agent 服务"]
+    Live --> MQ["RocketMQ"]
+    MQ --> Worker["弹幕消费者"]
+    Worker --> DB[("业务 MySQL")]
+    Business --> DB
+    Business --> Media["MinIO 媒体存储"]
+    Agent -->|授权工具| Business
+    Agent --> Model["模型服务"]
+    Agent --> State[("任务与记忆存储")]
+    Agent -.-> Trace["Trace 文件或查询服务"]
 ```
 
-### 视频上传中断后，重试会不会重复合并？
+### 前置处理 · 从用户消息到执行任务
 
-上传会话绑定用户。合并前，服务在短事务里领取 5 分钟租约并递增版本号 `fence`，随后释放数据库锁，在事务外合并对象。提交结果时再次核对版本和租约，防止超时的旧任务覆盖新结果。已完成的请求直接返回原视频地址。
+常见问答可以直接返回。遇到「那前天呢？」这类追问，助手先确定要沿用哪个视频，再用新日期准备查询任务。
 
-[上传会话实现](src/main/java/com/orangecode/tianmu/application/UploadSessions.java) · [重启、重复合并与跨账号测试](src/test/java/com/orangecode/tianmu/application/UploadSessionsTest.java)
+```mermaid
+flowchart TB
+    Input["用户消息 · 当前页面 · 会话"] --> Scope["校验执行策略与访问范围<br/>加载本轮会话上下文"]
+    Scope --> Route{"请求如何处理？"}
+    Route -->|DIRECT / FAQ| Direct["直接确认或回答常见问题"]
+    Route -->|已绑定的指标追问| Follow["校验视频、日期和上轮凭据<br/>区分复述与改期"]
+    Route -->|其他请求| Parse["解析意图与缺失条件<br/>按策略启用联合识别"]
+    Follow --> Ready{"任务条件齐全？"}
+    Parse --> Ready
+    Ready -->|CLARIFY| Clarify["提出澄清问题<br/>用户补充后发起新请求"]
+    Ready -->|HARNESS| Task["召回并筛选记忆，组装任务<br/>按需附加已核验的查询结果"]
+    Task --> Next["PreparedTask<br/>进入 Harness Loop"]
 
-### 为什么弹幕已经飘过，刷新却可能暂时看不到？
+    classDef preparation fill:#e8f1ff,stroke:#4f7db8,color:#1c3555
+    classDef decision fill:#fff4de,stroke:#b99340,color:#58451d
+    classDef result fill:#e6f5ef,stroke:#55977d,color:#234b3d
+    class Input,Scope,Follow,Parse,Task preparation
+    class Route,Ready decision
+    class Direct,Clarify,Next result
+```
 
-RocketMQ 接收消息后，房间广播和数据库写入分别推进。这样可以降低实时展示的等待时间，代价是回看数据可能短暂滞后。消费端按视频分队列、批量落库，按弹幕 ID 校验重复投递。事务提交后，Canal 再更新回看缓存。
+### Harness Loop · 模型决策与工具执行
 
-[按视频调度](src/main/java/com/orangecode/tianmu/consumer/BulletWriteScheduler.java) · [幂等写入](src/main/java/com/orangecode/tianmu/service/BulletIngestionService.java) · [热门视频与队列满载测试](src/test/java/com/orangecode/tianmu/consumer/BulletWriteSchedulerTest.java)
+系统先检查已有证据，能复述已核验的结果时可跳过模型调用。需要新数据时，在轮次、时限和 Token 预算内调用模型和工具。
 
-### 多轮追问时，哪些信息可以复用？
+```mermaid
+flowchart TB
+    Task["PreparedTask · 已有证据"] --> Initial{"已有结果可交付？"}
+    Initial -->|是| Delivery
+    Initial -->|否| Context
+    subgraph Loop[" "]
+        Context["构建本轮上下文<br/>任务、历史、工具与证据"] --> Decision{"模型决策"}
+        Decision -->|TOOL| Tools["校验权限与参数<br/>单次或批量执行"]
+        Decision -->|CLARIFY| Ask["调用澄清工具"]
+        Tools --> Observe["按调用顺序接收结果<br/>更新证据与执行状态"]
+        Ask --> Observe
+        Decision -->|ANSWER| Check{"核验候选回答与证据"}
+        Observe --> Check
+        Check -->|继续下一轮| Context
+    end
+    Check -->|交付或澄清| Delivery["SSE 交付<br/>回答、报告或澄清问题"]
+    Check -->|等待| Wait["等待异步操作<br/>完成后恢复任务"]
+    Check -->|拒绝| Reject["终止并记录原因"]
 
-自适应路由把「沿用哪条视频」和「能否沿用查询结果」分开判断。复述前要重新校验权限、目标和上轮凭据。日期改变时只继承视频编号，再取新数据。换页或权限失效后，旧统计不能直接复用。
+    classDef core fill:#f0ecff,stroke:#8971bc,color:#382b59
+    classDef tool fill:#e6f5ef,stroke:#55977d,color:#234b3d
+    classDef result fill:#e8f1ff,stroke:#4f7db8,color:#1c3555
+    class Initial,Context,Decision,Check core
+    class Tools,Ask,Observe tool
+    class Task,Delivery,Wait,Reject result
+    style Loop fill:#fffde7,stroke:#c7bd76,color:#58451d
+```
 
-| 提问 | 执行记录 | 模型调用 |
-| --- | --- | ---: |
-| 视频 1001 昨天有多少条弹幕？ | [查询 12 月 18 日的统计](https://hanaroku152.github.io/EchoFrame/#/trace?traceId=c8f1bf3f81a1b449c0f9b525c43e2c32) | 2 次 |
-| 刚才查的是哪个视频，一共多少条？ | [复用上轮结果](https://hanaroku152.github.io/EchoFrame/#/trace?traceId=46944f4cee1d8559b5ff1a73fedfab53) | 0 次 |
-| 那前天呢？ | [保留视频编号，改查 12 月 17 日](https://hanaroku152.github.io/EchoFrame/#/trace?traceId=09fa48af423bc32e1822e275f12ce41b) | 1 次 |
-| 那今天呢？ | [提示当天尚未结束](https://hanaroku152.github.io/EchoFrame/#/trace?traceId=3455118fd47b65c7dd99d18dc7951a5a) | 0 次 |
+达到轮次上限时，若已有证据且策略允许，系统会禁用工具并请求最终回答。否则任务以 `STEP_LIMIT` 结束。
 
-这四条记录来自两组演示会话。仓库默认使用 AI_FIRST，自适应策略需[显式开启](agent/docs/运维与验收手册.md#自适应决策和上下文的本地验收)。
+> 图中包含可选路径。自适应路由、联合识别、动态压缩和稳定前缀默认关闭。持久化会话摘要需要 MySQL。
 
-[指代与结果复用](agent/src/main/java/com/tianmu/agent/application/MetricFollowUp.java) · [上下文选择](agent/src/main/java/com/tianmu/agent/model/ContextSelector.java) · [跨页、改期和权限撤回测试](agent/src/test/java/com/tianmu/agent/harness/AdaptiveSpringTest.java)
+## 技术栈
 
-### 评测结果
+| 层次 | 技术 | 用途 |
+| --- | --- | --- |
+| Web | Vue 3、Vite | 视频社区、助手工作台与 Trace Studio |
+| 服务端 | Java 17、Spring Boot | 业务接口、权限校验与 Agent 运行时 |
+| 实时通信 | Netty、WebSocket、SSE | 弹幕广播与回答流式交付 |
+| 消息与同步 | RocketMQ、Canal | 弹幕异步消费与数据库变更订阅 |
+| 数据与检索 | MySQL、Redis、MinIO、Elasticsearch | 业务记录、回看缓存、媒体存储与全文搜索 |
+| 模型与视频 | DeepSeek、FFmpeg、ffprobe | 文本推理、视频采样与媒体信息提取 |
 
-本地使用 DeepSeek Flash 验收 Agent v6 RC1。31 个会话共 47 轮，39 轮回答、7 轮澄清、1 轮按预期拒绝越权请求。常规流式回答的首字延迟中位数为 **1.32 秒**，样本量为 29 轮。数据来自录制时的隔离环境，网页回放已加速。
+## 快速开始
 
-[逐轮记录与统计方法](docs/AGENT_EVALUATION.md) · [离线评测](docs/evaluation/offline-evaluation.md)
+安装 JDK 17 和 Maven 3.6.3+，即可启动 Agent Demo，无需模型密钥或中间件。
 
-## 运行与开发
+```bash
+git clone --depth 1 https://github.com/Hanaroku152/EchoFrame.git
+cd EchoFrame
+mvn -B -f agent/pom.xml package
+java -jar agent/target/operations-agent-0.7.0-SNAPSHOT.jar
+```
 
-[快速开始](docs/QUICKSTART.md) · [前端构建](front/README.md#github-pages-静态体验版) · [后端架构](docs/ARCHITECTURE.md) · [Agent 开发](agent/README.md) · [网站部署](deploy/site/README.md)
+服务默认监听 `127.0.0.1:8201`。要启动完整视频社区，请参阅[完整网站运行指南](docs/QUICKSTART.md#方式三运行完整网站)。
 
----
+## 项目文档
 
-[贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [MIT 许可](LICENSE) · [第三方声明](NOTICE) · [素材来源](front/src/assets/img/home/README.md)
+| 文档 | 内容 |
+| --- | --- |
+| [快速开始](docs/QUICKSTART.md) | 环境准备、示例请求与本地运行 |
+| [系统架构](docs/ARCHITECTURE.md) | 服务边界、业务流程与数据同步 |
+| [Agent 开发指南](agent/README.md) | 决策机制、上下文管理与执行流程 |
+| [部署指南](deploy/site/README.md) | 站点部署与环境配置 |
 
-代码采用 MIT 许可。第三方组件、视频、插画和图标保留各自权利。
+## License
+
+代码采用 [MIT License](LICENSE)，第三方组件及素材保留各自权利。参与开发请参阅[贡献指南](CONTRIBUTING.md)。

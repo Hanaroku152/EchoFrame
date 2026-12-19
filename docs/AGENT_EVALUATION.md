@@ -1,6 +1,6 @@
 # Agent v6 RC1 评测记录
 
-[返回 EchoFrame](../README.md#评测结果) · [在线回放](https://hanaroku152.github.io/EchoFrame/#/trace) · [验收手册](../agent/docs/运维与验收手册.md)
+[返回 EchoFrame](../README.md#项目文档) · [在线回放](https://hanaroku152.github.io/EchoFrame/#/trace) · [验收手册](../agent/docs/运维与验收手册.md)
 
 ## 验证范围
 
@@ -17,7 +17,14 @@
 
 会话 A 的 M1 查询视频 1001 在 12 月 18 日的弹幕数，M2 和 R1 只复述已核验的结果。后两轮均无模型和工具调用。会话 B 的 M3 先查询同一指标，D1 将日期改为 12 月 17 日，再次调用查询工具，D2 询问尚未结束的当天，助手请求澄清。
 
-两天的演示值恰好都是 128。核对时同时检查了日期、视频编号、工具调用和证据是否变化。可对照[四轮追问的执行记录](../README.md#追问与追踪)阅读。
+两天的演示值恰好都是 128。核对时同时检查了日期、视频编号、工具调用和证据是否变化。下表选取两组会话中的四轮请求，可打开 Trace 核对。
+
+| 会话 | 提问 | 执行记录 | 模型调用 |
+| --- | --- | --- | ---: |
+| A | 视频 1001 昨天有多少条弹幕？ | [查询 12 月 18 日的统计](https://hanaroku152.github.io/EchoFrame/#/trace?traceId=c8f1bf3f81a1b449c0f9b525c43e2c32) | 2 次 |
+| A | 刚才查的是哪个视频，一共多少条？ | [复用上轮结果](https://hanaroku152.github.io/EchoFrame/#/trace?traceId=46944f4cee1d8559b5ff1a73fedfab53) | 0 次 |
+| B | 那前天呢？ | [保留视频编号，改查 12 月 17 日](https://hanaroku152.github.io/EchoFrame/#/trace?traceId=09fa48af423bc32e1822e275f12ce41b) | 1 次 |
+| B | 那今天呢？ | [提示当天尚未结束](https://hanaroku152.github.io/EchoFrame/#/trace?traceId=3455118fd47b65c7dd99d18dc7951a5a) | 0 次 |
 
 ## 耗时口径
 
