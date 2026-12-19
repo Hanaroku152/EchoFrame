@@ -1,8 +1,9 @@
-import { createRouter, createWebHistory } from 'vue-router'
+import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { hasAuthToken } from '@/lib/auth'
 
 
+const pages = process.env.VUE_APP_PAGES === 'true'
 const routes = [
   { path: '/trace', name: 'TraceWorkspace', component: () => import('@/views/trace/TraceWorkspace.vue'), meta: { requestAuth: false } },
   { path: '/agent', name: 'AgentWorkspace', component: () => import('@/views/agent/AssistantPage.vue'), meta: { requestAuth: true } },
@@ -59,12 +60,13 @@ const routes = [
 ]
 
 const router = createRouter({
-  history: createWebHistory(process.env.BASE_URL),
+  history: pages ? createWebHashHistory(process.env.BASE_URL) : createWebHistory(process.env.BASE_URL),
   routes
 })
 // 本地没有用户信息就不跳转
 router.beforeEach(async (to, from, next) => {
-  if (to.meta.requestAuth && !hasAuthToken()) {
+  if (pages && to.path.startsWith('/platform')) return next('/agent')
+  if (!pages && to.meta.requestAuth && !hasAuthToken()) {
     ElMessage.warning("请先登录");
     return next("/");
   }

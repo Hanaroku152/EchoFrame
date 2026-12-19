@@ -2,7 +2,7 @@
   <nav class="header-channel" aria-label="视频频道">
     <div class="channel-shortcuts">
       <button type="button" class="channel-shortcut" @click="openFollowing"><span class="shortcut-circle following"><el-icon><Star /></el-icon></span><span>动态</span></button>
-      <a class="channel-shortcut" href="/#recommended-feed"><span class="shortcut-circle recommend"><el-icon><Sunny /></el-icon></span><span>推荐</span></a>
+      <a class="channel-shortcut" :href="pages ? '#/' : '/#recommended-feed'" @click="pages && scrollFeed($event)"><span class="shortcut-circle recommend"><el-icon><Sunny /></el-icon></span><span>推荐</span></a>
     </div>
     <div class="channel-categories">
       <div v-if="loading && !categoryList.length" class="channel-skeleton" aria-label="频道加载中"><span v-for="i in 12" :key="i"></span></div>
@@ -14,9 +14,9 @@
     </div>
     <div class="channel-utilities">
       <router-link to="/search/video"><el-icon><Compass /></el-icon><span>发现视频</span></router-link>
-      <router-link to="/platform/home"><el-icon><EditPen /></el-icon><span>创作中心</span></router-link>
-      <router-link to="/platform/upload"><el-icon><Upload /></el-icon><span>发布作品</span></router-link>
-      <a href="/#recommended-feed"><el-icon><VideoPlay /></el-icon><span>精选推荐</span></a>
+      <router-link :to="pages ? '/trace' : '/platform/home'"><el-icon><Connection v-if="pages" /><EditPen v-else /></el-icon><span>{{ pages ? '运行追踪' : '创作中心' }}</span></router-link>
+      <router-link :to="pages ? '/agent' : '/platform/upload'"><el-icon><ChatDotRound v-if="pages" /><Upload v-else /></el-icon><span>{{ pages ? '个人助手' : '发布作品' }}</span></router-link>
+      <a :href="pages ? '#/' : '/#recommended-feed'" @click="pages && scrollFeed($event)"><el-icon><VideoPlay /></el-icon><span>精选推荐</span></a>
     </div>
   </nav>
 </template>
@@ -25,7 +25,7 @@ import { mapActions, mapState } from 'pinia';
 import { useVideoStore } from '@/store/video';
 import { useUserStore } from '@/store/user';
 export default {
-  name: 'HeaderChannel', data: () => ({ loading: false }),
+  name: 'HeaderChannel', data: () => ({ loading: false, pages: process.env.VUE_APP_PAGES === 'true' }),
   computed: {
     ...mapState(useVideoStore, ['categoryList']), ...mapState(useUserStore, ['user', 'isLogin']),
     visibleCategories() {
@@ -40,6 +40,7 @@ export default {
   methods: {
     ...mapActions(useVideoStore, ['getCategoryList']), ...mapActions(useUserStore, ['updateDialogVisible']),
     async loadCategories() { if (this.loading) return; this.loading = true; try { await this.getCategoryList(); } finally { this.loading = false; } },
+    scrollFeed(event) { event.preventDefault(); this.$router.push('/').then(() => this.$nextTick(() => document.getElementById('recommended-feed')?.scrollIntoView())) },
     openFollowing() { if (!this.isLogin) return this.updateDialogVisible(true); this.$router.push(`/user/${this.user.userId}/upload`); },
   },
 };

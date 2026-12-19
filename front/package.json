@@ -5,6 +5,8 @@
   "scripts": {
     "serve": "vue-cli-service serve",
     "build": "vue-cli-service build",
+    "build:pages": "vue-cli-service build --mode pages",
+    "preview:pages": "node scripts/preview-pages.cjs",
     "test:agent": "node --test tests/*.test.mjs",
     "lint": "vue-cli-service lint"
   },

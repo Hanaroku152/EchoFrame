@@ -2,8 +2,8 @@
   <div class="agent-workspace" :class="{ embedded, 'history-open': navigationOpen, 'is-empty': !conversationTurns.length }" @keydown.esc="closeNavigation" @keydown.tab="cycleNavigation">
     <aside ref="historyNavigation" id="assistant-conversations" class="workspace-sidebar" aria-label="会话导航" :inert="embedded && !navigationOpen || undefined">
       <button class="history-close" type="button" aria-label="关闭会话历史" @click="hideNavigation">×</button>
-      <a class="workspace-brand" href="/">EchoFrame<span>个人助手</span></a>
-      <button class="new-analysis" :disabled="busy" @click="newAnalysis">＋ 开启新对话</button>
+      <router-link class="workspace-brand" to="/">EchoFrame</router-link>
+      <button class="new-analysis" :disabled="busy" @click="newAnalysis"><TraceIcon name="plus" :size="16" />新对话</button>
       <div class="history-heading">
         最近对话 <span>{{ history.length }}</span>
       </div>
@@ -13,29 +13,30 @@
           v-for="item in history"
           :key="item.runId"
           :class="{ selected: activeRunId === item.runId }"
+          :aria-current="activeRunId === item.runId ? 'true' : undefined"
           :disabled="busy"
           @click="selectHistory(item)"
         >
           <span class="history-title">{{ item.title }}</span>
           <span class="history-meta"
-            ><time>{{ formatDate(item.createdAt) }}</time><span>{{ statusLabel(item.status) }}</span></span
+            ><time>{{ formatDate(item.createdAt) }}</time><span :class="{ 'sr-only': item.status === 'SUCCEEDED' }">{{ statusLabel(item.status) }}</span></span
           >
         </button>
       </nav>
-      <div class="sidebar-footer"><span class="online-dot" /> EchoFrame AI</div>
     </aside>
     <button v-if="navigationOpen" class="history-scrim" type="button" aria-label="关闭会话历史" @click="hideNavigation" />
     <main class="workspace-main" :inert="navigationOpen || undefined">
       <header class="workspace-header">
         <div class="workspace-header-leading">
-          <div class="assistant-identity"><span class="brand-symbol"><EchoMark /></span><strong>个人助手</strong></div>
+          <div class="assistant-identity"><span class="brand-symbol"><EchoMark /></span><strong>个人助手</strong><span v-if="pages" class="replay-caption">示例回放</span></div>
           <nav class="assistant-navigation" aria-label="助手功能">
-            <button ref="memoryToggle" type="button" class="header-action labeled-action" aria-label="管理个人记忆" @click="memoryOpen = true"><TraceIcon name="layers" :size="16" /><span>记忆</span></button>
+            <button v-if="memoryEnabled" ref="memoryToggle" type="button" class="header-action labeled-action" aria-label="管理个人记忆" @click="memoryOpen = true"><TraceIcon name="layers" :size="16" /><span>记忆</span></button>
             <button ref="historyToggle" type="button" class="history-toggle labeled-action" aria-label="打开会话历史" aria-controls="assistant-conversations" :aria-expanded="navigationOpen" @click="toggleNavigation"><TraceIcon name="list" :size="16" /><span>历史</span></button>
-            <button type="button" class="header-action labeled-action" aria-label="新对话" :disabled="busy" @click="newAnalysis"><TraceIcon name="plus" :size="16" /><span>新建</span></button>
+            <button type="button" class="header-action labeled-action mobile-new" aria-label="新对话" :disabled="busy" @click="newAnalysis"><TraceIcon name="plus" :size="16" /><span>新建</span></button>
           </nav>
         </div>
         <div class="workspace-header-actions">
+          <router-link v-if="pages" class="back-video trace-shortcut" to="/trace">运行追踪</router-link>
           <button v-if="embedded" type="button" class="header-action" aria-label="展开个人助手" title="展开助手" @click="$emit('expand')"><TraceIcon name="fit" :size="18" /></button>
           <button v-if="embedded" type="button" class="header-action close-assistant" aria-label="关闭个人助手" @click="$emit('close')">×</button>
           <router-link v-else class="back-video" :to="form.videoId ? '/video/' + form.videoId : '/'">返回{{ form.videoId ? '视频' : '网站' }} ↗</router-link>
@@ -47,10 +48,10 @@
       <div ref="conversationElement" class="conversation-scroll" :style="fadeStyle" @scroll.passive="trackConversationScroll" @wheel.passive="markConversationIntent" @touchstart.passive="markConversationIntent" @keydown="markConversationIntent">
         <div ref="conversationContent" class="workspace-content">
           <button v-if="historyCursor" class="text-button" :disabled="loadingHistory" @click="loadOlderMessages">{{ loadingHistory ? '正在读取…' : '加载更早的消息' }}</button>
-          <section v-if="!conversationTurns.length" class="workspace-intro">
+          <section v-if="!conversationTurns.length" class="workspace-intro" :class="{ 'general-intro': !form.videoId && !contextPending }">
             <div class="welcome-symbol" aria-hidden="true"><EchoMark /></div>
-            <h1>{{ contextPending ? '正在确认视频访问权限' : form.videoId ? '了解这条视频' : '把问题和想法理清楚' }}</h1>
-            <p>{{ contextPending ? '确认后展示当前可用的功能。' : form.videoId ? (creator ? '了解视频内容，也可以使用作者专属功能整理反馈、起草互动内容。' : '哪里没看懂？结合视频内容一起理清楚。') : '解释概念、整理思路，或一起制定计划。' }}</p>
+            <h1>{{ contextPending ? '正在确认视频访问权限' : form.videoId ? '了解这条视频' : '今天想聊什么？' }}</h1>
+            <p v-if="contextPending || form.videoId">{{ contextPending ? '确认后展示当前可用的功能。' : creator ? '查看观众反馈，或起草评论和弹幕。' : '可以从当前播放位置开始提问。' }}</p>
             <section v-for="group in suggestionGroups" :key="group.id" class="suggestion-section" :aria-label="group.title || '常用提问'">
             <h2 v-if="group.title" class="suggestion-heading">{{ group.title }}</h2>
             <div class="suggestion-grid" :class="{ 'creator-suggestions': group.id === 'creator' }">
@@ -62,8 +63,8 @@
               >
                 <span class="suggestion-icon"><TraceIcon :name="item.icon" :size="16" /></span
                 ><strong>{{ item.title }}</strong
-                ><span>{{ item.description }}</span
-                ><i>↗</i>
+                ><span v-if="group.id !== 'general'">{{ item.description }}</span
+                ><i aria-hidden="true"><TraceIcon name="arrow" :size="15" /></i>
               </button>
             </div>
             </section>
@@ -84,13 +85,13 @@
             class="results"
             aria-label="个人助手对话"
           >
-            <article v-for="turn in conversationTurns" :key="turn.localId || turn.runId" class="analysis-turn">
+            <article v-for="turn in conversationTurns" :key="turn.localId || turn.runId" class="analysis-turn" :data-stream-run="turn.runId" :class="{ 'fresh-turn': turn === freshTurn }" @animationend.self="finishEntrance(turn)">
               <div class="user-question">
                 <span>你</span>
                 <p>{{ turn.message }}<small v-if="turn.videoId && isSegmentQuestion(turn.message)" class="turn-video"> · {{ turn.videoTitle || '当前视频' }}{{ turn.playbackMs != null ? ' · ' + Math.floor(turn.playbackMs / 60000) + ':' + String(Math.floor(turn.playbackMs / 1000) % 60).padStart(2, '0') : '' }}</small></p>
               </div>
               <section v-if="turn.command === 'log'" class="assistant-result" aria-label="Trace ID 回复">
-                <div class="result-heading"><span class="assistant-avatar" aria-hidden="true"><EchoMark /></span><strong>EchoFrame个人助手</strong></div>
+                <div class="result-heading"><span class="assistant-avatar" aria-hidden="true"><EchoMark /></span><strong>EchoFrame</strong></div>
                 <p class="answer-text">{{ turn.text }}</p>
                 <code v-if="turn.traceId" class="trace-id-reply">{{ turn.traceId }}</code>
                 <router-link v-if="turn.href" :to="turn.href" target="_blank" rel="noopener" class="text-button">查看运行追踪 ↗</router-link>
@@ -98,10 +99,10 @@
               <section v-else class="assistant-result">
                 <div class="result-heading">
                   <span class="assistant-avatar" aria-hidden="true"><EchoMark /></span
-                  ><strong>EchoFrame个人助手</strong
+                  ><strong>EchoFrame</strong
                   ><span
                     class="status-badge"
-                    :class="(turn.snapshot?.status || '').toLowerCase()"
+                    :class="[ (turn.snapshot?.status || '').toLowerCase(), { 'sr-only': turn.snapshot?.status === 'SUCCEEDED' && !isPaused(turn) } ]"
                     >{{ isPaused(turn) ? '已暂停' : statusLabel(turn.snapshot?.status) }}</span
                   >
                 </div>
@@ -109,7 +110,7 @@
                   <p v-for="note in turn.streamingNotes || []" :key="note.sequence" class="answer-text">{{ note.text }}</p>
                   <AnswerContent v-if="turn.streamingText && !turn.snapshot?.answer && turn.snapshot?.status !== 'NEEDS_INPUT'" class="answer-text" :text="turn.streamingText" aria-live="polite" />
                 </template>
-                <MemoryUsage v-if="validRunId(turn.runId) && isTerminal(turn.snapshot?.status)" :run-id="turn.runId" />
+                <MemoryUsage v-if="memoryEnabled && validRunId(turn.runId) && isTerminal(turn.snapshot?.status)" :run-id="turn.runId" />
 
                 <div
                   v-if="!isTerminal(turn.snapshot?.status) && !turn.events.length"
@@ -137,6 +138,9 @@
                   @select="item => pickVideo(turn, item)"
                 />
                 <AnswerContent v-if="turn.snapshot?.answer" class="answer-text" :text="displayReportAnswer(turn.runId, answerPresentation(turn.snapshot.answer).text)" />
+                <router-link v-if="pages && turn.snapshot?.traceId && ['SUCCEEDED','NEEDS_INPUT'].includes(turn.snapshot.status)" class="replay-link" :to="{path:'/trace',query:{traceId:turn.snapshot.traceId}}">
+                  <TraceIcon name="route" :size="15" />查看执行过程 ↗
+                </router-link>
                 <details v-if="!turn.reportPath && answerPresentation(turn.snapshot?.answer).notes.length" class="answer-data-notes">
                   <summary>数据说明</summary>
                   <div v-for="(note, index) in answerPresentation(turn.snapshot.answer).notes" :key="index">
@@ -228,9 +232,9 @@
       </div>
       <div class="composer-wrap" :class="{ 'is-generating': running && !paused }">
         <Transition name="workbench-popover"><button v-if="showJump" type="button" class="jump-to-latest" @click="jumpToLatest"><TraceIcon name="down" :size="14" />回到最新</button></Transition>
-        <p v-if="needsInput" class="reply-hint">助手需要你补充信息</p>
-        <div v-if="turns.length && !busy && !needsInput" class="quick-suggestions" aria-label="常用提问">
-          <button v-for="item in quickSuggestions" :key="item.text" type="button" @click="useSuggestion(item)">{{ item.title }} ↗</button>
+        <p v-if="needsInput && !pages" class="reply-hint">助手需要你补充信息</p>
+        <div v-if="turns.length && !busy && (!needsInput || pages)" class="quick-suggestions" aria-label="常用提问">
+          <button v-for="item in quickSuggestions" :key="item.text" type="button" @click="useSuggestion(item)">{{ item.title }}</button>
         </div>
         <form class="chat-composer" @submit.prevent="submit">
           <label class="sr-only" for="assistant-message">给个人助手发消息</label>
@@ -243,9 +247,9 @@
             title="Enter 发送，Shift + Enter 换行"
             rows="2"
             :placeholder="
-              needsInput
+              pages ? '选择示例，或输入「长镜头」「弹幕数量」…' : needsInput
                 ? '补充信息…'
-                : form.videoId ? '哪里没看懂？可以直接问我。' : '聊聊你的问题，或说说正在酝酿的想法…'
+                : form.videoId ? '哪里没看懂？可以直接问我。' : '输入问题或想法…'
             "
             @compositionstart="compositionGuard.start"
             @compositionend="compositionGuard.end"
@@ -254,6 +258,7 @@
           />
           <div class="composer-actions">
             <div class="composer-controls">
+              <span v-if="pages" class="replay-caption">DeepSeek Flash · 录制于 2026.12.19</span>
               <ModelPicker v-if="modelChoices.length" v-model="selectedModel" :models="modelChoices" :disabled="submitting || running" :refreshing="modelsLoading" @refresh="refreshModels" />
               <span v-if="paused || running" class="composer-status" role="status">{{ paused ? '等待登录验证' : '正在处理…' }}</span>
               <button v-if="running && !paused" type="button" class="send-button stop-button" aria-label="停止生成" :disabled="cancelling" @click="cancel"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" /></svg></button>
@@ -289,7 +294,7 @@ import { isolatedReportReader, reportDocumentHtml, reportScriptHash, resizeIsola
 import VideoContentIndex from '@/components/agent/VideoContentIndex.vue';
 import VideoNotes from '@/components/agent/VideoNotes.vue';
 import { getAssistantModels } from '@/api/agent';
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import MemoryManager from '@/components/agent/MemoryManager.vue';
 import AnswerContent from '@/components/agent/AnswerContent.vue';
 import MemoryUsage from '@/components/agent/MemoryUsage.vue';
@@ -320,6 +325,9 @@ import {
   yesterdayRange,
 } from '@/agent/protocol.mjs';
 
+const pages = process.env.VUE_APP_PAGES === 'true';
+const recordings = process.env.VUE_APP_PAGES === 'true' ? require('@/pages/cases.json') : null;
+const replay = process.env.VUE_APP_PAGES === 'true' ? require('@/pages/replay.mjs') : null;
 const props = defineProps({
   managed: { type: Boolean, default: false },
   creator: { type: Boolean, default: false },
@@ -373,6 +381,7 @@ async function refreshModels() {
   finally { modelsLoading.value = false; }
 }
 refreshModels();
+const memoryEnabled = process.env.VUE_APP_AGENT_MEMORY_ENABLED !== 'false';
 const memoryOpen=ref(false), memoryToggle=ref(null);
 function closeMemory(){memoryOpen.value=false;nextTick(()=>memoryToggle.value?.focus());}
 
@@ -380,7 +389,9 @@ const router = useRouter(),
   route = useRoute(),
   userStore = useUserStore();
 const form = reactive({ videoId: '', ...yesterdayRange() });
-const suggestionGroups = computed(() => assistantSuggestionGroups({ videoId: form.videoId, creator: props.creator, pending: props.contextPending }));
+const suggestionGroups = computed(() => pages
+  ? [{ id: 'general', items: replay.choices(activeTurn.value?.snapshot.status === 'CANCELLED' ? undefined : activeTurn.value?.snapshot.demoCase, recordings) }]
+  : assistantSuggestionGroups({ videoId: form.videoId, creator: props.creator, pending: props.contextPending }));
 const quickSuggestions = computed(() => suggestionGroups.value.flatMap(group => group.items));
 const contextTitle = computed(() => (props.videoId === form.videoId ? props.videoTitle : ''));
 const currentQueryRun = computed(() =>
@@ -394,9 +405,13 @@ const submitting = ref(false),
   loadingRun = ref(false),
   clock = ref(performance.now()),
   resultsElement = ref(null);
+const freshTurn = shallowRef(null);
+function finishEntrance(turn) {
+  if (turn === freshTurn.value) freshTurn.value = null;
+}
 const activeTurn = computed(() => turns.value[turns.value.length - 1]);
 
-const ownerId = computed(() => String(userStore.user.userId || ''));
+const ownerId = computed(() => pages ? 'pages-demo' : String(userStore.user.userId || ''));
 const selectionStorageKey = computed(() => (ownerId.value ? `assistant_selected_videos_${ownerId.value}` : ''));
 function readSelectedVideos() {
   if (!selectionStorageKey.value) return {};
@@ -543,6 +558,7 @@ function createKey() {
 }
 function useSuggestion(item) {
   focus.value = item.text;
+  if (pages) return submit();
   nextTick(() => {
     const input = composerInput.value;
     input?.focus();
@@ -608,7 +624,7 @@ async function submit() {
       videoId: body.context?.videoId || '',
       videoTitle: body.context?.videoTitle || '',
       playbackMs: body.context?.playbackMs,
-      message: body.message,
+      message: pages ? snapshot.task.originalQuery : body.message,
       snapshot,
       events: [],
       reportPath: '',
@@ -617,6 +633,7 @@ async function submit() {
       reportLoading: false,
       reportError: '',
     });
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) freshTurn.value = turn;
     turns.value.push(turn);
     focus.value = '';
     applySnapshot(turn, snapshot);
@@ -888,6 +905,11 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.trace-shortcut {margin-right:16px;white-space:nowrap;}
+.replay-link {display:inline-flex;align-items:center;gap:6px;color:var(--workbench-muted)!important;font-size:13px;margin-top:12px;transition:color .18s ease;}
+.replay-link:hover {color:var(--workbench-accent)!important;}
+.replay-caption {font-size:12px;color:var(--workbench-muted);font-weight:400;}
+@media(max-width:600px){.assistant-identity .replay-caption{display:none}.composer-controls .replay-caption{font-size:11px}}
 .suggestion-section {margin-top:20px;}
 .suggestion-heading {font-size:12px;font-weight:500;color:var(--workbench-muted);margin:0 0 8px;}
 .suggestion-section .suggestion-grid {margin-top:0;}
@@ -995,10 +1017,11 @@ onBeforeUnmount(() => {
 }
 .history-title {
   display: block;
+  line-height: 1.5;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--workbench-ink);
 }
 .history-meta {
@@ -1683,8 +1706,6 @@ onBeforeUnmount(() => {
 .status-badge.running,.status-badge.queued {color:var(--workbench-accent);background:var(--workbench-soft);}
 .status-badge.failed,.failure-message {color:var(--workbench-error);}
 .working-message,.text-button {color:var(--workbench-accent);}
-.analysis-turn {animation:assistant-appear 400ms var(--workbench-ease) both;}
-@keyframes assistant-appear {from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
 @media(max-width:760px){.workspace-intro{padding-top:24px;}.suggestion-grid{column-gap:16px;margin-top:24px;}.suggestion-grid button{padding:18px 18px 18px 26px;}.suggestion-icon{left:0;top:17px;}.suggestion-grid i{right:0;top:20px;}.workspace-header{padding:0 16px;}.model-select{max-width:100px;min-height:44px;}.close-assistant{width:44px;height:44px;}.send-button{width:44px;height:44px;}.assistant-result{padding:12px 0 24px;}}
 @media(prefers-reduced-motion:reduce){.agent-workspace *{animation:none!important;transition:none!important;}.suggestion-grid button:hover{transform:none;}}
 
@@ -1705,7 +1726,7 @@ onBeforeUnmount(() => {
 .history-scrim {display:none;}
 .history-toggle:focus-visible,.history-close:focus-visible {outline:2px solid var(--workbench-focus);outline-offset:2px;}
 .history-meta {display:flex;gap:12px;font-variant-numeric:tabular-nums;}
-.workspace-brand span,.history-heading,.history-title,.history-meta,.sidebar-footer,.assistant-identity div > span,.intro-tag,.suggestion-hint,.suggestion-grid button > span:not(.suggestion-icon),.quick-suggestions button,.workspace-footnote,.composer-context,.composer-context small,.composer-actions > span,.status-badge,.execution-summary,.execution-details,.execution-details time,.answer-data-notes,.text-button,.back-video {font-size:12px!important;}
+.workspace-brand span,.history-heading,.history-meta,.sidebar-footer,.assistant-identity div > span,.intro-tag,.suggestion-hint,.suggestion-grid button > span:not(.suggestion-icon),.quick-suggestions button,.workspace-footnote,.composer-context,.composer-context small,.composer-actions > span,.status-badge,.execution-summary,.execution-details,.execution-details time,.answer-data-notes,.text-button,.back-video {font-size:12px!important;}
 .workspace-footnote {line-height:1.6;flex-wrap:wrap;}
 .execution-summary {flex-wrap:wrap;font-variant-numeric:tabular-nums;}
 .execution-details summary > span {margin-left:12px;}
@@ -1729,7 +1750,7 @@ onBeforeUnmount(() => {
 .agent-workspace button:focus-visible,.agent-workspace a:focus-visible {outline:2px solid var(--workbench-focus);outline-offset:3px;}
 .suggestion-grid {border-color:var(--workbench-border-subtle);}
 .suggestion-grid button {border-color:var(--workbench-border);border-radius:8px;}
-.suggestion-grid button:hover {box-shadow:var(--workbench-ring-shadow);transform:none;}
+.suggestion-grid button:hover {box-shadow:none;transform:none;}
 .suggestion-grid strong {color:var(--workbench-ink);}
 .suggestion-icon {color:var(--workbench-muted);}
 .text-button,.back-video {color:var(--workbench-link)!important;}
@@ -1737,7 +1758,7 @@ onBeforeUnmount(() => {
 .workspace-footnote,.history-meta,.sidebar-footer {color:var(--workbench-tertiary);}
 .assistant-avatar,.brand-symbol,.welcome-symbol {color:var(--workbench-accent);}
 .user-question p {color:var(--workbench-charcoal);}
-.new-analysis:hover,.quick-suggestions button:hover {box-shadow:var(--workbench-ring-shadow);}
+.new-analysis:hover,.quick-suggestions button:hover {box-shadow:none;}
 @media(max-width:760px){.workspace-intro h1,.embedded .workspace-intro h1 {font-size:28px;line-height:1.45;}}
 /* Shared geometry for the drawer and full assistant. */
 .workspace-main { min-height:0; }
@@ -1760,14 +1781,14 @@ onBeforeUnmount(() => {
 .workspace-content,.embedded .workspace-content {width:100%;max-width:768px;padding:24px;margin:0 auto;box-sizing:border-box;}
 .is-empty .workspace-content {min-height:100%;display:flex;flex-direction:column;justify-content:center;}
 .workspace-intro,.embedded .workspace-intro {width:100%;padding:0;text-align:left;margin:auto 0;}
-.workspace-intro h1,.embedded .workspace-intro h1 {font:500 26px/1.4 var(--workbench-heading);margin:12px 0 10px;}
-.workspace-intro p {font-size:13px;line-height:1.7;margin:0;}
+.workspace-intro h1,.embedded .workspace-intro h1 {font:500 28px/1.35 var(--workbench-heading);margin:12px 0 10px;}
+.workspace-intro p {font-size:14px;line-height:1.65;margin:0;}
 .welcome-symbol {font-size:28px;margin:0 0 16px;}
 .suggestion-grid {gap:10px;border:0;margin-top:24px;}
-.suggestion-grid button {min-height:76px;border:1px solid var(--workbench-border-subtle);border-radius:12px;background:var(--workbench-raised);padding:12px 10px 12px 34px;box-sizing:border-box;}
-.suggestion-grid strong {font-size:13px;margin-bottom:5px;}
-.suggestion-grid button>span:not(.suggestion-icon) {font-size:11px!important;}
-.suggestion-icon {left:11px;top:12px;font-size:16px;}
+.suggestion-grid button {min-height:76px;border:0;border-radius:10px;background:var(--workbench-raised);padding:12px 14px 12px 38px;box-sizing:border-box;}
+.suggestion-grid strong {font:500 14px/20px var(--workbench-heading);margin-bottom:4px;}
+.suggestion-grid button>span:not(.suggestion-icon) {font-size:12px!important;line-height:18px;color:var(--workbench-muted);}
+.suggestion-icon {left:13px;top:17px;font-size:16px;display:flex;align-items:center;}
 .suggestion-grid i {display:none;}
 .conversation-context {margin-top:14px;max-width:100%;box-sizing:border-box;}
 .conversation-context small {display:none;}
@@ -1776,7 +1797,7 @@ onBeforeUnmount(() => {
 .workspace-tools>summary span {display:none;}
 .composer-wrap,.embedded .composer-wrap {max-width:768px;padding:12px 24px 16px;box-sizing:border-box;}
 .chat-composer {padding:12px;border:1px solid var(--workbench-ring);box-shadow:0 2px 8px rgba(38,34,24,.025);}
-.chat-composer textarea {font-size:14px;line-height:1.6;min-height:52px;}
+.chat-composer textarea {font-size:15px;line-height:1.65;min-height:52px;caret-color:var(--workbench-accent);}
 .composer-actions {gap:6px;}
 .composer-hint {white-space:nowrap;flex:none;}
 .composer-hint>span {display:inline;font-size:11px!important;}
@@ -1795,7 +1816,8 @@ onBeforeUnmount(() => {
 .user-question p {max-width:88%;margin-left:auto;padding:11px 14px;border-radius:12px 12px 3px 12px;font-size:14px;line-height:1.7;overflow-wrap:anywhere;}
 .result-heading {gap:8px;flex-wrap:wrap;}
 .result-heading strong {font-size:13px;}
-.answer-text {font-size:14px;line-height:1.8;}
+.answer-text {font-size:15px;line-height:1.8;}
+.answer-text.answer-content {white-space:normal;max-width:min(100%, 40em);}
 .assistant-result>small {display:block;font-size:11px;color:var(--workbench-muted);margin:0 0 10px;}
 .status-badge.waiting_operation {background:var(--workbench-soft);color:var(--workbench-accent);}
 .paused-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0 18px;}
@@ -1826,4 +1848,98 @@ onBeforeUnmount(() => {
 .assistant-navigation svg {flex:none;}
 @media(max-width:520px){.workspace-header{height:auto;min-height:86px;padding-top:10px;padding-bottom:10px;align-items:flex-start;}.workspace-header-leading{flex:1;gap:8px;}.assistant-navigation{flex-basis:100%;}.workspace-header-actions{margin-top:2px;}.assistant-navigation .labeled-action{padding:0 9px;height:36px;}}
 @media(pointer:coarse){.assistant-navigation .labeled-action{height:44px;}}
+
+/* Keep typography local to the assistant and its embedded view. */
+.agent-workspace {
+  --workbench-ui: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  --workbench-heading: 'Anthropic Sans', 'Harmony Font', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  letter-spacing: normal;
+}
+.workspace-intro h1 {letter-spacing:-.02em}
+.new-analysis {display:flex;align-items:center;justify-content:flex-start;padding-inline:10px;gap:7px;font-size:14px}
+.history-list button {padding-block:10px}
+.history-list button.selected .history-title,.result-heading strong,.assistant-identity strong {
+  font-family:var(--workbench-heading);
+  font-weight:500;
+}
+.history-meta {margin-top:4px;line-height:18px}
+.result-heading strong {font-size:14px}
+.quick-suggestions button {border:0;background:var(--workbench-raised);color:var(--workbench-muted)}
+.quick-suggestions button:hover {background:var(--workbench-sidebar);color:var(--workbench-ink)}
+.suggestion-grid button:is(:hover,:focus-visible) .suggestion-icon {color:var(--workbench-accent)}
+@container (min-width:540px) {
+  .suggestion-grid button {padding-right:34px}
+  .suggestion-grid i {display:flex;top:17px;right:14px;opacity:0;color:var(--workbench-accent);transform:translateX(-4px)}
+  .suggestion-grid button:is(:hover,:focus-visible) i {opacity:1;transform:none}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .suggestion-grid i {transition:transform 180ms var(--workbench-ease),opacity 140ms}
+  .suggestion-icon,.history-list button,.quick-suggestions button,.new-analysis {transition:background-color 140ms,color 140ms}
+  .workspace-intro .welcome-symbol :deep(path) {stroke-dasharray:48;animation:echo-ink 420ms var(--workbench-ease) backwards}
+  @keyframes echo-ink {from {stroke-dashoffset:48;opacity:0} to {stroke-dashoffset:0;opacity:1}}
+  .send-button:not(.stop-button) svg {transition:transform 140ms var(--workbench-ease)}
+  .send-button:not(.stop-button):enabled:hover svg {transform:translateY(-2px)}
+  .send-button:not(.stop-button):enabled:active svg {transform:none}
+}
+
+/* Welcome and composer form one group only for a new, general conversation. */
+@media (min-width:761px) {
+  .agent-workspace:not(.embedded) .mobile-new {display:none;}
+}
+.agent-workspace .general-intro {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:14px;
+  margin:auto 0 0;
+}
+.general-intro .welcome-symbol {display:flex;margin:0;font-size:34px;}
+.workspace-intro.general-intro h1 {margin:0;font-size:clamp(24px,3vw,32px);letter-spacing:-.025em;}
+.general-intro .suggestion-section {width:100%;margin:0;}
+.general-intro .suggestion-grid {display:flex;flex-wrap:wrap;gap:4px 16px;margin:4px 0 0;}
+.general-intro .suggestion-grid button {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  padding:8px 0;
+  min-height:36px;
+  background:none;
+  color:var(--workbench-muted);
+  border:0;
+}
+.general-intro .suggestion-grid button:is(:hover,:focus-visible) {color:var(--workbench-accent-hover);}
+.general-intro .suggestion-grid strong {margin:0;font:400 14px/20px var(--workbench-ui);color:inherit;}
+.general-intro .suggestion-icon {position:static;display:inline-flex;color:inherit;}
+.general-intro .suggestion-grid i {display:none;}
+.is-empty .conversation-scroll:has(.general-intro) .workspace-content {padding-bottom:4px;}
+@container(max-width:560px) {
+  .general-intro .suggestion-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 12px;}
+  .general-intro .suggestion-grid button {min-height:42px;}
+  .general-intro .suggestion-grid strong {font-size:13px;}
+}
+@media(min-height:660px) {
+  .is-empty .conversation-scroll:has(.general-intro) + .composer-wrap {margin-bottom:clamp(100px,calc(50dvh - 172px),480px);}
+}
+.history-list button {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  min-height:44px;
+}
+.history-title {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+.history-meta {flex:none;margin:0;gap:4px;flex-direction:column;}
+.history-list .history-meta time {font-variant-numeric:tabular-nums;}
+.quick-suggestions {gap:14px;}
+.quick-suggestions button {padding:6px 0;background:transparent;}
+.quick-suggestions button:hover {color:var(--workbench-accent-hover);background:transparent;}
+.agent-workspace .answer-text.answer-content {font-size:16px;line-height:1.85;max-width:42em;}
+.agent-workspace .chat-composer {padding:16px 18px;}
+.agent-workspace .user-question p {background:var(--workbench-sidebar);color:var(--workbench-ink);}
+.agent-workspace .workspace-header {border-bottom-color:transparent;}
+.agent-workspace .workspace-brand {color:#2f483c;}
+.agent-workspace .new-analysis {background:var(--workbench-raised);color:var(--workbench-ink);}
+.agent-workspace .new-analysis:hover {color:var(--workbench-accent-hover);}
+.agent-workspace .history-list button.selected {background:var(--workbench-raised);}
+
 </style>

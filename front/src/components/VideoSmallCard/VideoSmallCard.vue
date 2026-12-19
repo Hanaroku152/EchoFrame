@@ -3,7 +3,7 @@
     <div class="card-box">
       <!-- 卡片左边——封面、时长 -->
       <div class="pic-box">
-        <a :href="`/video/${item.videoId}`">
+        <a :href="$router.resolve(`/video/${item.videoId}`).href">
           <div class="pic">
             <img v-if="item.coverUrl" :src="mediaUrl(item.coverUrl, 320)" alt="" loading="lazy" decoding="async" fetchpriority="low" @error="useFallbackImage" />
             <span class="duration">{{ handleDuration(item.duration) }}</span>
@@ -12,10 +12,10 @@
       </div>
       <!-- 卡片右边——标题、up主用户名、播放数、弹幕数 -->
       <div class="info">
-        <a :href="`/video/${item.videoId}`">
+        <a :href="$router.resolve(`/video/${item.videoId}`).href">
           <p class="title">{{ item.title }}</p></a
         >
-        <a :href="`/user/${item.userId}`" target="_blank" class="upname">
+        <a :href="$router.resolve(`/user/${item.userId}`).href" target="_blank" class="upname">
           <svg
             t="1703614018039"
             class="icon"

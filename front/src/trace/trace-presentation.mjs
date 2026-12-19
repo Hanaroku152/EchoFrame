@@ -15,6 +15,7 @@ titles.memory_request='记忆任务已排队'
 titles.compaction='上下文压缩'
 Object.assign(titles, { delivery: '结果交付', report_delivery: '报告就绪', material_join: '准备结果汇合', finish: '运行结束' })
 Object.assign(phaseNames, { ANALYZING: '分析反馈', SNAPSHOT: '冻结反馈快照', COMMENT: '整理评论', DANMAKU: '整理弹幕', MATERIALS: '联合聚类与代表选择', REPORT_JSON: '校验并保存报告' })
+if (process.env.VUE_APP_PAGES === 'true') Object.assign(toolNames, { query_video_metrics: '查询视频指标', read_history: '读取历史' })
 Object.assign(toolNames, { analyze_danmaku: '分析弹幕', analyze_comments: '分析评论' })
 Object.assign(toolNames, { prepare_feedback_materials: '聚类并选择代表反馈', generate_feedback_report: '分析代表并生成报告' })
 const time = n => Number.isFinite(n.offsetMs) ? n.offsetMs : Infinity

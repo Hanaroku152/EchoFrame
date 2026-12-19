@@ -87,7 +87,7 @@
               <a
                 v-for="item in categoryList"
                 :key="item.categoryId"
-                :href="`/category/${item.categoryId}`"
+                :href="$router.resolve(`/category/${item.categoryId}`).href"
                 target="_blank"
                 class="header-channel-fixed-right-item"
                 :style="

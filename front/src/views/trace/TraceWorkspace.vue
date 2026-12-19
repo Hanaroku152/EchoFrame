@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { getAgentTrace, getTracePayload, getTraceRecords, getAgentModelMetadata } from '@/api/agent'
 import { useUserStore } from '@/store/user'
 import '@/assets/css/workbench-tokens.css'
@@ -20,11 +20,14 @@ import { parseTraceFile, formatDuration, formatValue, statusLabel, nodeDisplayNa
 import { buildTracePresentation, buildTraceOverview, defaultExpandedStages, layoutPresentation, modelInvocations, modelReasoningSources, intentDetails, contextDetails, compactionDetails, preparationDetails, executionFacts, presentNode, cardTitle, cardHighlight, cardIcon } from '@/trace/trace-presentation.mjs'
 import { traceDetailSources, recordDetails } from '@/trace/trace-presentation.mjs'
 
-const examples = demoFiles.flatMap((data) => parseTraceFile(JSON.stringify(data), '内置演示日志'))
+const pages = process.env.VUE_APP_PAGES === 'true'
+const library = process.env.VUE_APP_PAGES === 'true' ? require('@/pages/traces').recordings : demoFiles
+const examples = library.flatMap(data => parseTraceFile(JSON.stringify(data), pages ? 'DeepSeek · 本地验收回放' : '内置演示日志'))
 const traces = ref(examples)
 const activeId = ref(examples[0].id)
-const selectedId = ref(examples[0].nodes.find((node) => node.type === 'llm_inference').id)
+const selectedId = ref(examples[0].nodes.find((node) => node.type === 'llm_inference')?.id || examples[0].nodes[0].id)
 const mode = ref('graph')
+const hoveredId = ref(null)
 const graphView = ref('sequence')
 const viewTabs = ref(null)
 function positionTabIndicator() {
@@ -44,6 +47,7 @@ const payloadAttempt = ref(0)
 const inspector = ref(null)
 const userStore = useUserStore()
 const route = useRoute()
+const router = useRouter()
 let queryController, payloadController, recordsController, metadataController
 const exportingRecords = ref(false)
 const exportError = ref('')
@@ -133,6 +137,7 @@ const usefulNotices = computed(() => presentation.value.notices.filter(notice =>
 const standardSelection = computed(() => recordDetails(selectedSource.value).filter(row => row.value !== '未采集' && row.value !== '本节点不适用'))
 const privateSources = computed(() => selected.value?.cardKind === 'run' ? [] : ['prompt','code','execution'].flatMap(direction => traceDetailSources(selected.value,presentation.value,direction).map(source => ({direction,source}))))
 const timingNodes = computed(() => mode.value === 'graph' ? graph.value.nodes.map(n => n.data) : trace.value.nodes)
+watch([mode, graph, selectedId], () => { hoveredId.value = null })
 function toggleGroup(id) {
   const next = new Set(expanded.value)
   if (next.has(id)) { next.delete(id); selectedId.value = id } else next.add(id)
@@ -156,6 +161,15 @@ async function queryTrace() {
   queryError.value = ''
   const id = traceQuery.value.trim().toLowerCase()
   if (!/^[a-f0-9]{32}$/.test(id)) { queryError.value = '请输入完整的 32 位 Trace ID'; return }
+  if (pages) {
+    const example = examples.find(item => item.id === id)
+    if (example) return showExample(id)
+    const imported = traces.value.find(item => item.id === id)
+    if (!imported) { queryError.value = '未找到这条记录，请选择示例或导入本地日志'; return }
+    activeId.value = imported.id
+    changeTrace()
+    return
+  }
   const local = traces.value.find((item) => item.id === id)
   if (local && !local.remote) { activeId.value = local.id; changeTrace(); return }
   const controller = new AbortController()
@@ -233,7 +247,43 @@ function timingStyle(node) {
   const extent = trace.value.extentMs || 1
   return { left: `${Math.min(100, Math.max(0, (node.offsetMs || 0) / extent * 100))}%`, width: `${Math.min(100, Math.max(0.5, (node.durationMs || 0) / extent * 100))}%` }
 }
+function selectRecording(id) {
+  if (trace.value.demo) return showExample(id)
+  activeId.value = id
+  queryError.value = traceQuery.value = ''
+  changeTrace()
+}
+function focusRecording() {
+  const nodes = graph.value.nodes
+  const model = nodes.find(item => item.data.name === 'agent.model') || nodes.find(item => item.data.cardKind === 'model')
+  selectedId.value = model?.id || nodes.find(item => item.data.cardKind === 'delivery')?.id || nodes[0]?.id
+}
+if (pages) focusRecording()
+function showExample(id) {
+  traces.value = examples
+  activeId.value = id
+  queryError.value = ''
+  traceQuery.value = ''
+  changeTrace()
+  focusRecording()
+  if (route.query.traceId !== id) router.replace({ path: '/trace', query: { traceId: id } })
+}
+async function importFile(event) {
+  const file = event.target.files?.[0]
+  if (!file) return
+  event.target.value = ''
+  try {
+    if (file.size > 8 * 1024 * 1024) throw new Error('请选择 8 MB 以内的日志。')
+    const parsed = parseTraceFile(await file.text(), file.name)
+    traces.value = parsed.map(item => ({ ...item, demo: false }))
+    activeId.value = parsed[0].id
+    traceQuery.value = queryError.value = ''
+    changeTrace()
+    router.replace({ path: '/trace' })
+  } catch (error) { queryError.value = error.message }
+}
 function resetDemo() {
+  if (pages) return showExample(examples[0].id)
   cancelQuery()
   traces.value = examples
   activeId.value = examples[0].id
@@ -246,7 +296,7 @@ watch(() => route.query.traceId, (id) => {
 }, { immediate: true })
 function downloadExample() {
   const link = document.createElement('a')
-  const url = URL.createObjectURL(new Blob([JSON.stringify(demoFiles[0], null, 2)], { type: 'application/json' }))
+  const url = URL.createObjectURL(new Blob([JSON.stringify(library[examples.findIndex(item => item.id === trace.value.id)] || library[0], null, 2)], { type: 'application/json' }))
   link.href = url
   link.download = 'tianmu-trace-demo.json'
   link.click()
@@ -264,13 +314,16 @@ function downloadExample() {
       </header>
       <div class="run-toolbar">
         <p v-if="exportError" role="status">{{ exportError }}</p>
-        <div class="run-context"><h2 :title="trace.title">{{ trace.title }}</h2><span class="model-name" :title="trace.model">{{ trace.model }}</span></div>
+        <div class="run-context"><select v-if="pages" class="replay-select" aria-label="选择运行记录" :value="trace.id" @change="selectRecording($event.target.value)">
+          <option v-for="item in traces" :key="item.id" :value="item.id">{{ item.title }}{{ trace.demo ? '' : ' · ' + item.id.slice(0, 8) }}</option>
+        </select><h2 v-else :title="trace.title">{{ trace.title }}</h2><span class="model-name" :title="trace.model">{{ trace.model }}</span></div>
         <span class="status-pill" :class="trace.status.toLowerCase()">{{ statusLabel(trace.status) }}</span>
-        <form class="trace-search" @submit.prevent="queryTrace"><label for="trace-id-query">Trace ID</label><div class="search-field"><input id="trace-id-query" v-model="traceQuery" placeholder="输入 Trace ID" autocomplete="off" spellcheck="false" :aria-invalid="!!queryError" aria-describedby="trace-query-state" @input="cancelQuery(); queryError = ''" /><button type="submit" :disabled="querying" :aria-label="querying ? '正在查询 Trace' : '查询 Trace'"><TraceIcon name="arrow" :size="16" /></button></div></form>
+        <label v-if="pages" class="replay-import">导入日志<input type="file" class="sr-only" accept=".json,.jsonl" @change="importFile"></label>
+        <form class="trace-search" @submit.prevent="queryTrace"><div class="search-field"><input id="trace-id-query" aria-label="Trace ID" v-model="traceQuery" placeholder="输入 Trace ID" autocomplete="off" spellcheck="false" :aria-invalid="!!queryError" aria-describedby="trace-query-state" @input="cancelQuery(); queryError = ''" /><button type="submit" :disabled="querying" :aria-label="querying ? '正在查询 Trace' : '查询 Trace'"><TraceIcon name="arrow" :size="16" /></button></div></form>
         <p v-if="queryError || querying" id="trace-query-state" class="query-state" :class="{error:queryError}" role="status">{{ queryError || '正在查询…' }}</p>
         <span v-else id="trace-query-state" class="sr-only" role="status"></span>
-        <div class="run-metrics"><span title="运行自身记录的耗时；可能与所有节点覆盖的时间跨度不同"><TraceIcon name="clock" :size="14" /><small>运行耗时</small>{{ formatDuration(trace.durationMs) }}</span><span><TraceIcon name="token" :size="14" />{{ formatValue(trace.totalTokens) }}<small>Token</small><small v-if="!trace.usageComplete" title="部分节点未提供用量">部分</small></span><span v-if="trace.foregroundModelCalls != null || trace.preparationModelCalls != null || trace.backgroundModelCalls != null" title="来源任务的历史调用不计入本次"><small>本次模型调用：</small>前台 {{ trace.foregroundModelCalls ?? '未知' }} · 前置 {{ trace.preparationModelCalls ?? '未知' }} · 后台 {{ trace.backgroundModelCalls ?? '未知' }}</span></div>
-        <details class="trace-run-info"><summary>运行信息</summary><dl><dt>开始时间 · 北京</dt><dd>{{ date(trace.startMs) }} {{ clock(trace.startMs) }}</dd><dt>Run ID</dt><dd>{{ trace.runId }}</dd><dt>Trace ID</dt><dd>{{ trace.id }}</dd><dt>来源</dt><dd>{{ trace.source }}</dd></dl><button type="button" @click="trace.demo ? downloadExample() : resetDemo()">{{ trace.demo ? '下载示例' : '返回示例' }}</button></details>
+        <div class="run-metrics"><span title="运行自身记录的耗时；可能与所有节点覆盖的时间跨度不同"><TraceIcon name="clock" :size="14" /><small class="sr-only">运行耗时</small>{{ formatDuration(trace.durationMs) }}</span><span><TraceIcon name="token" :size="14" />{{ formatValue(trace.totalTokens) }}<small>Token</small><small v-if="!trace.usageComplete" title="部分节点未提供用量">部分</small></span><span v-if="trace.foregroundModelCalls != null || trace.preparationModelCalls != null || trace.backgroundModelCalls != null" title="来源任务的历史调用不计入本次"><small>本次模型调用：</small>前台 {{ trace.foregroundModelCalls ?? '未知' }} · 前置 {{ trace.preparationModelCalls ?? '未知' }} · 后台 {{ trace.backgroundModelCalls ?? '未知' }}</span></div>
+        <details class="trace-run-info"><summary>运行信息</summary><dl><dt>开始时间 · 北京</dt><dd>{{ date(trace.startMs) }} {{ clock(trace.startMs) }}</dd><template v-if="!pages || trace.runId !== trace.id"><dt>Run ID</dt><dd>{{ trace.runId }}</dd></template><dt>Trace ID</dt><dd>{{ trace.id }}</dd><dt>节点</dt><dd>{{ graph.nodes.length }} 卡片 / {{ trace.nodes.length }} Span</dd><dt>来源</dt><dd>{{ trace.source }}</dd><template v-if="pages && trace.demo"><dt>提问</dt><dd>{{ trace.nodes.find(node => node.name === 'receive_query')?.input?.message }}</dd></template></dl><button type="button" @click="trace.demo ? downloadExample() : resetDemo()">{{ trace.demo ? '下载示例' : '返回示例' }}</button></details>
       </div>
 
       <div class="workspace-panels">
@@ -279,19 +332,18 @@ function downloadExample() {
             <button type="button" :class="{ active: mode === 'graph' }" :aria-pressed="mode === 'graph'" @click="mode = 'graph'">执行图</button>
             <button type="button" :class="{ active: mode === 'list' }" :aria-pressed="mode === 'list'" @click="mode = 'list'">原始节点</button>
             <div class="view-meta">
-              <div v-if="mode === 'graph'" class="graph-view-switch" role="group" aria-label="连线视图"><button type="button" :aria-pressed="graphView === 'sequence'" title="按记录时间推算的阅读顺序，不表示父子或因果关系" @click="graphView = 'sequence'">执行顺序 · 时间</button><button type="button" :aria-pressed="graphView === 'ancestry'" title="展示 Span 的直接父子与省略中间节点后的祖先关系" @click="graphView = 'ancestry'">Span 父子</button></div>
+              <div v-if="mode === 'graph'" class="graph-view-switch" :class="{ ancestry: graphView === 'ancestry' }" role="group" aria-label="连线视图"><button type="button" :aria-pressed="graphView === 'sequence'" title="按记录时间推算的阅读顺序，不表示父子或因果关系" @click="graphView = 'sequence'">执行顺序</button><button type="button" :aria-pressed="graphView === 'ancestry'" title="展示 Span 的直接父子与省略中间节点后的祖先关系" @click="graphView = 'ancestry'">父子关系</button></div>
               <div v-if="mode === 'graph' && graphView === 'ancestry'" class="trace-legend" aria-label="连线图例"><span title="直接父子 Span">─ 父子</span><span title="中间 Span 未显示，连接到最近的可见祖先">┄ 祖先</span></div>
-              <span class="view-count" title="卡片是合并后的可视步骤；Span 是日志中的原始记录">{{ graph.nodes.length }} 卡片 / {{ trace.nodes.length }} Span</span>
             </div>
           </div>
-          <TraceGraph :trace="trace" :graph="graph" :expanded="expanded" :selected-id="selectedId" :mode="mode" :graph-view="graphView" @select="selectNode" @toggle="toggleGroup" />
+          <TraceGraph :hovered-id="hoveredId" @hover="hoveredId = $event" :trace="trace" :graph="graph" :expanded="expanded" :selected-id="selectedId" :mode="mode" :graph-view="graphView" @select="selectNode" @toggle="toggleGroup" />
           <p v-if="mode === 'graph' && usefulNotices.length" class="projection-notice">{{ usefulNotices.join(' · ') }}</p>
           <section class="timing-panel" aria-label="执行时间线">
             <div class="timing-header">
-              <div class="timing-heading"><h2>执行时间线</h2><span title="从最早节点开始到最晚节点结束的时间范围">节点跨度 {{ formatDuration(trace.extentMs) }}</span></div>
+              <div class="timing-heading"><h2>执行时间线</h2></div>
               <div class="timing-axis"><span>0 ms</span><span>{{ Math.round(trace.extentMs / 2) }} ms</span><span>{{ Math.round(trace.extentMs) }} ms</span></div>
             </div>
-            <button v-for="node in timingNodes" :key="node.id" type="button" class="timing-row" :class="{ active: node.id === selectedId, failed: ['FAILED', 'TIMED_OUT'].includes(node.status) }" :aria-label="`查看 ${node.label}，耗时 ${formatDuration(node.durationMs)}`" :aria-pressed="node.id === selectedId" @click="selectNode(node.id)">
+            <button v-for="node in timingNodes" :key="node.id" type="button" class="timing-row" @mouseenter="hoveredId = node.id" @mouseleave="hoveredId = null" :class="{ linked: node.id === hoveredId, active: node.id === selectedId, failed: ['FAILED', 'TIMED_OUT'].includes(node.status) }" :aria-label="`查看 ${node.label}，耗时 ${formatDuration(node.durationMs)}`" :aria-pressed="node.id === selectedId" @click="selectNode(node.id)">
               <span class="timing-name" :title="node.label">{{ mode === 'graph' ? cardTitle(node) : nodeDisplayName(node) }}</span><span class="timing-track"><i v-if="node.durationMs != null && node.offsetMs != null" :style="timingStyle(node)" :class="`bar-${node.kind.toLowerCase()}`" /></span><span class="timing-value">{{ formatDuration(node.durationMs) }}</span>
             </button>
           </section>
@@ -299,7 +351,7 @@ function downloadExample() {
 
         <TraceDivider label="调整节点详情宽度" :value="inspectorWidth" :min="360" :max="maxInspector" reverse @resize="resizeInspector" @dragging="resizing = $event" @reset="resizeInspector(Math.min(560, studioWidth * 0.38) - inspectorWidth)" />
         <aside ref="inspector" class="inspector-column" aria-label="节点详情" tabindex="0">
-          <div class="inspector-heading"><span class="inspector-label">节点详情</span><div v-if="selected" class="inspector-selection"><TraceIcon :name="cardIcon(selected)" :size="15" /><strong data-testid="inspector-node-name" :title="mode === 'list' ? nodeDisplayName(selected) : cardTitle(selected)">{{ mode === 'list' ? nodeDisplayName(selected) : cardTitle(selected) }}</strong><span v-if="!runSelection" class="status-pill" :class="selected.status.toLowerCase()">{{ statusLabel(selected.status) }}</span><span v-if="!runSelection && selected.durationMs != null" class="selection-duration" title="节点耗时">{{ formatDuration(selected.durationMs) }}</span></div></div>
+          <div class="inspector-heading"><span v-if="!selected" class="inspector-label">节点详情</span><div v-if="selected" class="inspector-selection"><TraceIcon :name="cardIcon(selected)" :size="15" /><strong data-testid="inspector-node-name" :title="mode === 'list' ? nodeDisplayName(selected) : cardTitle(selected)">{{ mode === 'list' ? nodeDisplayName(selected) : cardTitle(selected) }}</strong><span v-if="!runSelection" class="status-pill" :class="selected.status.toLowerCase()">{{ statusLabel(selected.status) }}</span><span v-if="!runSelection && selected.durationMs != null" class="selection-duration" title="节点耗时">{{ formatDuration(selected.durationMs) }}</span></div></div>
           <div v-if="selected" class="inspector-content" :key="selected.id">
             <p v-if="!runSelection && (cardHighlight(selected) || selected.summary)" class="selected-result">{{ cardHighlight(selected) || selected.summary }}</p>
 
@@ -392,7 +444,7 @@ function downloadExample() {
 .trace-run-picker select{width:260px;max-width:100%;min-width:0;border:1px solid var(--workbench-border);border-radius:7px;padding:7px 10px;background:var(--workbench-raised);color:var(--workbench-ink);font-size:12px;}
 .run-toolbar .trace-search{display:flex;align-items:center;gap:10px;margin:0;min-width:0;}
 .run-toolbar .trace-search label{margin:0;font-size:12px;color:var(--workbench-muted);white-space:nowrap;}
-.run-toolbar .search-field{width:220px;min-width:0;}
+.run-toolbar .search-field{width:220px;min-width:0;border:0;}
 .run-toolbar .search-field input{padding:7px 10px;font-family:var(--workbench-ui);color:var(--workbench-ink);}
 .run-toolbar .query-state{flex-basis:100%;margin:0;}
 .trace-run-info{font-size:12px;max-width:100%;white-space:nowrap;}
@@ -461,7 +513,7 @@ html.trace-workspace-page #app { max-width: none; background: var(--workbench-pa
 .invocation-payloads > details > summary { padding: 6px 0; color: var(--workbench-muted); }
 .invocation-payloads :deep(.trace-code) { margin: 6px 0 12px; }
 .invocation-heading > span { flex-shrink: 0; font-size: 11px; line-height: 1.7; }
-.invocation-link { padding: 6px 0 0; border: 0; background: none; color: var(--workbench-accent); font-size: 12px!important; }
+.invocation-link { padding: 6px 0 0; border: 0; background: none; color: var(--workbench-accent); font-size: var(--trace-body)!important; }
 .member-section { margin: 20px 0; }
 .member-section h3 { font-size: 12px; font-weight: 500; color: var(--workbench-ink); }
 .member-section button { display: flex; justify-content: space-between; gap: 8px; width: 100%; background: none; border: 0; border-bottom: 1px solid var(--workbench-border); padding: 8px 0; text-align: left; color: var(--workbench-ink); }
@@ -495,6 +547,10 @@ dd { margin: 4px 0 0; overflow-wrap: anywhere; font: 12px/1.7 var(--trace-mono);
 .brand-symbol { display: grid; place-items: center; width: 37px; height: 37px; border-radius: 12px; color: var(--workbench-accent); background: linear-gradient(135deg, var(--workbench-border), var(--workbench-paper)); }
 h1 { margin: 0; font-size: 15px; font-weight: 650; }
 .demo-badge { color: var(--workbench-accent); background: var(--workbench-paper); border-radius: 5px; padding: 2px 6px; font-size: 12px; }
+.replay-select,.replay-import {background:transparent;cursor:pointer;color:var(--workbench-ink);border:0;font:inherit;}
+.replay-select {font-size:16px;font-weight:500;max-width:190px;}
+.replay-import {font-size:13px;white-space:nowrap;color:var(--workbench-muted);}
+.replay-import:hover,.replay-import:focus-within {color:var(--workbench-accent);}
 .back-agent { font-size: 12px; color: var(--workbench-ink)!important; }
 .run-toolbar { display: flex; align-items: center; gap: 14px; padding: 18px 24px; min-width: 0; }
 .run-context { min-width: 0; }
@@ -535,7 +591,7 @@ h1 { margin: 0; font-size: 15px; font-weight: 650; }
 .timing-heading h2 { font-size: 12px; font-weight: 500; margin: 0; color: var(--workbench-ink); }
 .timing-heading>span { font: 12px var(--trace-mono); color: var(--workbench-ink); }
 .timing-axis { margin: 0 66px 8px 150px; display: flex; justify-content: space-between; color: var(--workbench-ink); font: 12px var(--trace-mono); }
-.timing-row { display: grid; grid-template-columns: 140px minmax(80px, 1fr) 60px; gap: 10px; align-items: center; width: 100%; background: none; border: 0; border-radius: 6px; padding: 5px; color: var(--workbench-ink); text-align: left; font-size: 12px!important; }
+.timing-row { display: grid; grid-template-columns: 140px minmax(80px, 1fr) 60px; gap: 10px; align-items: center; width: 100%; background: none; border: 0; border-radius: 6px; padding: 5px; color: var(--workbench-ink); text-align: left; font-size: var(--trace-body); }
 .timing-row:hover, .timing-row.active { background: var(--workbench-paper); }
 .timing-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .timing-track { height: 6px; position: relative; background: var(--workbench-paper); border-radius: 3px; }
@@ -615,7 +671,7 @@ h1 { margin: 0; font-size: 15px; font-weight: 650; }
 .run-toolbar {min-height:44px;padding:8px 24px;gap:10px;flex-wrap:wrap;}
 .run-context {display:flex;align-items:center;gap:12px;min-width:0;}
 .run-context h2 {margin:0;font-size:15px;font-weight:500;}
-.model-name {font:11px/1.6 var(--workbench-ui);color:var(--workbench-muted);}
+.model-name {font:var(--trace-caption)/1.5 var(--workbench-ui);color:var(--workbench-muted);}
 .view-tabs,.inspector-heading {height:40px;}
 .workspace-panels {margin:0 24px 24px;}
 .projection-notice {font-size:11px;line-height:1.5;}
@@ -674,9 +730,22 @@ h1 { margin: 0; font-size: 15px; font-weight: 650; }
 .trace-legend .legend-model {background:var(--workbench-accent);}
 .trace-legend .legend-tool {background:var(--workbench-success);}
 .view-count {color:var(--workbench-tertiary);}
-.graph-view-switch {display:flex;gap:2px;padding:3px;border-radius:7px;background:var(--workbench-paper);}
+.graph-view-switch {position:relative;isolation:isolate;display:flex;gap:2px;padding:3px;border-radius:7px;background:var(--workbench-paper);}
 .view-tabs .graph-view-switch button {height:26px;padding:0 8px;border:0;border-radius:5px;color:var(--workbench-muted);font-size:12px;}
-.view-tabs .graph-view-switch button[aria-pressed="true"] {background:var(--workbench-raised);color:var(--workbench-ink);box-shadow:0 0 0 1px var(--workbench-border);}
+.graph-view-switch::before {
+  content: "";
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: calc(50% - 4px);
+  border-radius: 5px;
+  background: var(--workbench-raised);
+  z-index: -1;
+}
+.graph-view-switch.ancestry::before { transform: translateX(calc(100% + 2px)); }
+@media (prefers-reduced-motion: no-preference) {
+  .graph-view-switch::before { transition: transform 180ms var(--workbench-ease); }
+}
+.view-tabs .graph-view-switch button[aria-pressed="true"] {background:transparent;color:var(--workbench-ink);box-shadow:none;}
 .timing-heading h2,.inspector-heading {font-size:13px;font-weight:500;}
 .timing-row {min-height:30px;}
 .node-overview {background:var(--workbench-paper);border-color:var(--workbench-ring);padding:14px;}
@@ -705,14 +774,23 @@ h1 { margin: 0; font-size: 15px; font-weight: 650; }
 .invocation-payloads :deep(pre),.invocation-payloads :deep(.code-empty),.invocation-payloads :deep(.code-protected) {border-radius:6px;background:var(--workbench-paper);padding:10px;}
 .invocation-link {margin-top:12px;padding:0;font-size:12px;}
 .inspector-content {font-size:13px;line-height:1.7;letter-spacing:.02em;}
-.inspector-content :is(h2,h3,h4) {letter-spacing:.01em;line-height:1.5;}
+.inspector-content :is(h2,h3,h4) {letter-spacing:normal;line-height:1.5;}
 .node-metadata dd {line-height:1.8;}
 .invocation-summary {line-height:1.75;}
-.timing-row {line-height:20px;letter-spacing:.01em;border-left:2px solid transparent;}
-.timing-row.active {border-left-color:var(--workbench-accent);font-weight:500;}
+.timing-row {line-height:20px;letter-spacing:normal;border-left:0;}
+.timing-row.active {font-weight:500;}
 .timing-axis,.timing-value,.run-metrics {letter-spacing:0;font-variant-numeric:tabular-nums;}
 @media(max-width:1200px){.trace-legend{display:none;}}
 @media(max-width:700px){.view-tabs{padding:0 10px;gap:10px;}.view-meta{gap:4px;font-size:10px;}.view-count{display:none;}.view-tabs .graph-view-switch button{padding:0 6px;font-size:11px;}}
+.trace-studio {
+  --workbench-ui: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  --workbench-heading: 'Anthropic Sans', 'Harmony Font', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --trace-caption: 12px;
+  --trace-body: 13px;
+  font-size: var(--trace-body);
+  line-height: 1.5;
+  letter-spacing: normal;
+}
 .trace-studio{display:block;--trace-card:#faf9f5;--trace-clay:#d97757;--trace-charcoal:#65635d;--trace-sage:#a0ae98;--trace-sand:#ddd0bf;--trace-wait:#c9c3b8;font-family:var(--workbench-ui);}
 .workspace-main{height:100%;display:flex;flex-direction:column;min-width:0;}
 .workspace-header{height:64px;flex-shrink:0;}
@@ -722,15 +800,18 @@ h1 { margin: 0; font-size: 15px; font-weight: 650; }
 .workspace-panels{margin:0 24px 20px;grid-template-columns:minmax(0,1fr) 8px var(--inspector-width);}
 .graph-column{overflow:hidden;}
 .view-tabs,.timing-panel{--workbench-raised:#fcfbf8;background:var(--workbench-raised);}
-.timing-panel{flex:0 0 clamp(240px,32dvh,360px);}
+.timing-panel { flex: 0 0 clamp(240px, 32dvh, 360px); }
+@media (max-width: 1100px) {
+  .timing-panel { flex-basis: 250px; }
+}
 .inspector-column{--workbench-raised:#fcfbf8;--trace-card:#fcfbf8;background:var(--workbench-raised);overflow:auto;container-type:inline-size;}
 .inspector-heading{height:50px;justify-content:space-between;font-size:13px;}
 .inspector-heading>span{font-size:12px;color:var(--workbench-muted);}
-.inspector-content{padding:16px;letter-spacing:0;font-size:12px;}
+.inspector-content { padding: 20px; letter-spacing: 0; font-size: var(--trace-body); }
 .node-overview{padding:0 0 16px;margin-bottom:0;border:0;background:transparent;}
 .node-overview .semantic-result{margin:10px 0;font-size:12px;}
 .node-status-line{flex-wrap:wrap;}
-.inspector-dashboard{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:stretch;margin-bottom:16px;}
+.inspector-dashboard{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap: 24px 32px; align-items: stretch; margin-bottom: 16px;}
 .inspector-dashboard>*{min-width:0;}
 .metadata-section summary,.invocation-section summary{cursor:pointer;font-size:13px;padding:10px 0;color:var(--workbench-muted);}
 .inspector-content :deep(.trace-donut strong){font-family:var(--workbench-ui);}
@@ -775,11 +856,73 @@ h1 { margin: 0; font-size: 15px; font-weight: 650; }
  .timing-heading h2,.inspector-label{font-weight:600;}
 .inspector-heading{gap:12px;}
 .inspector-label{white-space:nowrap;flex-shrink:0;}
-.inspector-selection{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0;}
-.selected-result{margin:0 0 16px;padding:10px 12px;border:1px solid var(--workbench-border);border-radius:8px;color:var(--workbench-ink);overflow-wrap:anywhere;}
-.inspector-selection strong{font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;}
+.inspector-selection{display:flex;flex:1;align-items:center;justify-content:flex-end;gap:8px;min-width:0;}
+.selected-result { margin: 0 0 20px; font-size: 16px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.inspector-selection strong{margin-right:auto;font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;}
 .inspector-selection>svg{flex-shrink:0;color:var(--workbench-muted);}
+.inspector-selection .status-pill.succeeded{display:none;}
 .inspector-selection .status-pill{font-size:10px;padding:2px 5px;}
-.selection-duration{white-space:nowrap;font-size:11px;color:var(--workbench-muted);font-variant-numeric:tabular-nums;}
-@container(max-width:410px){.inspector-selection{gap:5px;}.inspector-heading{padding-inline:12px;gap:8px;}.inspector-selection .status-pill.succeeded{display:none;}}
+.selection-duration{white-space:nowrap;font-size:var(--trace-caption);color:var(--workbench-muted);font-variant-numeric:tabular-nums;}
+@container(max-width:410px){.inspector-selection{gap:5px;}.inspector-heading{padding-inline:12px;gap:8px;}}
+
+/* Keep the canvas and inspector on the same baseline. */
+.workspace-panels { border-radius: 0; border-inline: 0; }
+.workspace-header .trace-wordmark { font-size: 23px; letter-spacing: -.5px; }
+.workspace-heading .brand-separator { font-size: 17px; color: var(--workbench-connector); }
+.workspace-heading h1 { font-size: 16px; font-weight: 600; }
+.workspace-heading .demo-badge { background: transparent; color: var(--workbench-muted); padding: 0; }
+.run-context h2 { font-weight: 600; }
+.inspector-heading { height: 48px; padding-inline: 20px; }
+.inspector-heading .inspector-label { font-size: 13px; color: var(--workbench-ink); }
+.inspector-selection strong { font-size: 13px; }
+.inspector-dashboard :deep(section) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+  box-shadow: none;
+}
+.inspector-dashboard > :nth-child(n+3),
+.model-performance :deep(.token-card:not(:first-child)) {
+  border-top: 1px solid var(--workbench-border);
+  padding-top: 16px;
+}
+.inspector-dashboard :deep(h3),
+.workspace-heading h1, .run-context h2, .selected-result, .timing-heading h2 {
+  font-family: var(--workbench-heading);
+  font-weight: 500;
+  letter-spacing: normal;
+}
+.inspector-dashboard :deep(h3), .timing-heading h2 { font-size: 14px; }
+.run-metrics, .run-metrics small, .view-tabs button, .inspector-selection strong {
+  font: 500 var(--trace-body)/1.5 var(--workbench-ui);
+}
+
+.inspector-dashboard :deep(.context-slots > div) { border-color: var(--workbench-border-subtle); }
+@container (min-width: 411px) {
+  .inspector-dashboard > :first-child:not(.model-performance) { position: relative; }
+  .inspector-dashboard > :first-child:not(.model-performance)::after {
+    content: "";
+    position: absolute;
+    inset: 0 -16px 0 auto;
+    border-right: 1px solid var(--workbench-border);
+    pointer-events: none;
+  }
+}
+@container (max-width: 410px) {
+
+  .inspector-content { padding: 14px; }
+  .inspector-dashboard { grid-template-columns: minmax(0,1fr); gap: 18px; }
+}
+.timing-axis, .timing-heading span, .timing-value { color: var(--workbench-muted); }
+.trace-studio .timing-row { font-size: var(--trace-body); border-radius: 3px; font-variant-numeric: tabular-nums; }
+.timing-row .timing-track { height: 4px; background: var(--workbench-border-subtle); }
+.timing-track i { height: 100%; }
+.timing-row:not(.active):not(.linked):not(.failed) .timing-track i { opacity: .68; }
+.timing-row.linked:not(.active), .timing-row:hover:not(.active) { background: var(--workbench-paper); }
+.timing-row.active .timing-value { color: var(--workbench-ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .timing-row { transition: background-color 140ms, border-color 140ms; }
+  .timing-track i { transition: opacity 140ms; }
+}
 </style>

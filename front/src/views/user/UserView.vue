@@ -8,7 +8,7 @@
           <div class="banner-left">
             <VAvatar :img="userInfo.avatar" :size="64"></VAvatar>
 
-            <div class="user-info">
+            <div class="user-info" :title="userInfo.description">
               <h1>{{ userInfo.nickname }}</h1>
               <p>
                 {{
@@ -31,78 +31,29 @@
         </div>
       </div>
 
-      <!-- 导航栏 -->
-      <div class="nav">
-        <ul class="nav-links">
-          <li
-            class="nav-item"
-            :class="{ active: activeTab === $route.params.userId }"
-            @click="clickNavItem($route.params.userId)"
-          >
-            <i class="iconfont icon-zhuye"></i> 主页
-            <span
-              v-show="activeTab === $route.params.userId"
-              class="nav-tab-cursor"
-            ></span>
-          </li>
-          <li
-            class="nav-item"
-            :class="{ active: activeTab === 'upload' }"
-            @click="clickNavItem('upload', '/upload')"
-          >
-            <i class="iconfont icon-tougao"></i> 投稿<span
-              style="font-size: 12px; margin-left: 3px"
-            ></span>
-            <span v-show="activeTab === 'upload'" class="nav-tab-cursor"></span>
-          </li>
-          <li
-            class="nav-item"
-            :class="{ active: activeTab === 'favlist' }"
-            @click="clickNavItem('favlist', '/favlist')"
-          >
-            <i class="iconfont icon-user-sky-shoucang"></i> 收藏<span
-              style="font-size: 12px; margin-left: 3px"
-            ></span>
-            <span
-              v-show="activeTab === 'favlist'"
-              class="nav-tab-cursor"
-            ></span>
-          </li>
-        </ul>
-        <!-- <div class="search-box">
-          <input
-            type="text"
-            class="search-input"
-            placeholder="搜索视频、动态"
-          />
-        </div> -->
+      <nav class="nav" aria-label="个人空间">
+        <div class="nav-links">
+          <router-link class="nav-item" :to="spacePath">
+            <i class="iconfont icon-zhuye" aria-hidden="true"></i>主页
+          </router-link>
+          <router-link class="nav-item" :to="spacePath + '/upload'">
+            <i class="iconfont icon-tougao" aria-hidden="true"></i>投稿
+          </router-link>
+          <router-link class="nav-item" :to="spacePath + '/favlist'">
+            <i class="iconfont icon-user-sky-shoucang" aria-hidden="true"></i>收藏
+          </router-link>
+        </div>
         <div class="user-stats">
-          <div
-            class="stat-item"
-            :class="{ active: activeTab === 'follow' }"
-            @click="clickNavItem('follow', '/relation/follow')"
-          >
+          <router-link class="stat-item" :to="spacePath + '/relation/follow'">
             <span class="stat-label">关注数</span>
             <span class="stat-value">{{ handleNum(userInfo.following) }}</span>
-          </div>
-          <div
-            class="stat-item"
-            :class="{ active: activeTab === 'fans' }"
-            @click="clickNavItem('fans', '/relation/fans')"
-          >
+          </router-link>
+          <router-link class="stat-item" :to="spacePath + '/relation/fans'">
             <span class="stat-label">粉丝数</span>
             <span class="stat-value">{{ handleNum(userInfo.followers) }}</span>
-          </div>
-          <!-- <div class="stat-item">
-            <span class="stat-label">获赞数</span>
-            <span class="stat-value">14.3万</span>
-          </div>
-          <div class="stat-item">
-            <span class="stat-label">播放数</span>
-            <span class="stat-value">933.3万</span>
-          </div> -->
+          </router-link>
         </div>
-      </div>
+      </nav>
       <router-view></router-view>
     </div>
   </div>
@@ -123,12 +74,14 @@ export default {
   },
   data() {
     return {
-      activeTab: "",
       userInfo: {},
     };
   },
   computed: {
     ...mapState(useUserStore, ["user", "isLogin"]),
+    spacePath() {
+      return `/user/${this.$route.params.userId}`;
+    },
     focusText() {
       if (this.userInfo.follow === 2) {
         return "已互粉";
@@ -141,19 +94,9 @@ export default {
   },
   created() {
     this.getUserInfo();
-    // 初始化activeTab，以路由的路径来判断当前激活的是哪个导航栏
-    let pathArray = this.$route.path.split("/");
-    this.activeTab = pathArray[pathArray.length - 1];
   },
   methods: {
     ...mapActions(useUserStore, ["handleFocusAction"]),
-    // 点击导航栏跳转页面
-    clickNavItem(tab, path = "") {
-      this.activeTab = tab;
-      const absPath = `/user/${this.$route.params.userId}${path}`;
-      if (this.$route.path === absPath) return;
-      this.$router.push(absPath);
-    },
     // 获取用户信息
     async getUserInfo() {
       try {
@@ -187,18 +130,10 @@ export default {
       }
     },
   },
-  watch: {
-    $route(newVal) {
-      const pathArray = newVal.path.split("/");
-      const tab = pathArray[pathArray.length - 1];
-      this.activeTab = tab;
-    },
-  },
 };
 </script>
 <style scoped>
 .container {
-  /* max-width: 1200px; */
   margin: 0 auto;
   padding: 64px 0px 0px;
 }
@@ -207,14 +142,14 @@ export default {
 .banner {
   width: 100%;
   height: 200px;
-  background-image: url("@/assets/img/bilibili/user_bg.avif");
+  background-image: url("@/assets/img/morning.svg");
   background-repeat: no-repeat;
   background-size: cover;
-  background-position: center top;
+  background-position: center 54%;
   position: relative;
   overflow: hidden;
   display: flex;
-  align-items: self-end;
+  align-items: flex-end;
 }
 .banner::before {
   content: "";
@@ -223,7 +158,7 @@ export default {
   left: 0;
   width: 100%;
   height: 100%;
-  background-color: rgba(0, 0, 0, 0.15);
+  background: linear-gradient(90deg, rgba(21,41,36,.32), transparent 42%), linear-gradient(0deg, rgba(21,41,36,.16),transparent 50%);
   z-index: 1;
 }
 .banner-content {
@@ -240,140 +175,136 @@ export default {
 .banner-left {
   display: flex;
   align-items: center;
+  min-width: 0;
+  gap: 16px;
 }
-
+.banner-left > :first-child, .banner-right { flex: none; }
+.banner-right {display:flex;}
 .user-info {
-  margin-left: 20px;
+  min-width: 0;
+  margin-right: 20px;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, .32);
+}
+.user-info h1, .user-info p {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .user-info h1 {
-  font-size: 20px;
+  font: 500 24px/1.3 var(--home-title);
   margin-bottom: 5px;
 }
-
-.user-info p {
-  font-size: 14px;
-  opacity: 0.8;
-}
-
-.banner-right {
-  display: flex;
-}
-
-.btn {
+.user-info p {font-size:14px;opacity:.92;}
+.action-btn {
+  width: 120px;
   padding: 8px 16px;
-  border-radius: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--workbench-accent);
+  color: white;
   font-size: 14px;
   cursor: pointer;
-  transition: all 0.3s;
+  transition: filter 160ms, transform 160ms var(--workbench-ease);
 }
+.action-btn.gray {background: rgba(24,46,39,.72);}
+.action-btn:hover {filter: brightness(1.06);}
 
-.btn-primary {
-  background-color: #00a1d6;
-  color: white;
-  border: none;
-}
-.action-btn {
-  width: 150px;
-}
-
-.action-btn.gray {
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background-color: rgba(255, 255, 255, 0.14);
-  transition: all 0.3s;
-}
-/* 导航栏 */
 .nav {
-  background-color: white;
-  border-radius: 8px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
-  padding: 0 60px;
-  position: relative;
-  z-index: 10;
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: stretch;
   position: sticky;
   top: 63px;
+  z-index: 10;
+  background: var(--workbench-raised);
+  padding: 0 60px;
 }
-
 .nav-links {
+  --tab-width: 50px;
+  --gap: 26px;
   display: flex;
-  list-style: none;
+  position: relative;
+  gap: var(--gap);
 }
-
 .nav-item {
-  margin-right: 25px;
   display: flex;
+  width: var(--tab-width);
+  gap: 5px;
   align-items: center;
-  color: #666;
+  justify-content: center;
   font-size: 14px;
-  cursor: pointer;
-  position: relative;
-  padding: 15px 0;
+  color: var(--text2);
 }
-.nav-item:hover {
-  color: var(--main-color);
-}
-
-.nav-item.active,
-.stat-item.active .stat-label,
-.stat-item.active .stat-value {
-  color: var(--main-color);
-}
-
-.nav-item i {
-  margin-right: 5px;
-}
-.nav-tab-cursor {
-  position: absolute;
-  bottom: -9px;
-  width: 90%;
-  height: 3px;
-  background-color: var(--main-color);
-  left: 50%;
-  transform: translateX(-50%);
-}
-
-.search-box {
-  flex: 1;
-  margin: 0 20px;
-  position: relative;
-  max-width: 300px;
-}
-
-.search-input {
-  width: 100%;
-  padding: 8px 15px;
-  border-radius: 20px;
-  border: 1px solid #eee;
-  background-color: #f5f5f5;
-  outline: none;
-}
-
+.nav-item, .stat-item {text-decoration: none;}
 .user-stats {
   display: flex;
-  text-align: center;
-  font-size: 13px;
-  color: #666;
+  gap: 32px;
   padding: 15px 0;
+  text-align: center;
 }
-
-.stat-item {
-  margin-left: 20px;
-  cursor: pointer;
-}
-.stat-item:hover .stat-label,
-.stat-item:hover .stat-value {
-  color: var(--main-color);
-}
+.stat-item {font-size:13px;line-height:1.6;}
+.stat-label {font-size:12px;color:var(--text2);}
 .stat-value {
-  font-size: 14px;
-  color: #18191c;
   display: block;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color:var(--text1);
 }
+.nav-item, .stat-item span {transition:color 150ms;}
+.nav-item:is(:hover,:focus-visible,[aria-current]),
+.stat-item:is(:hover,:focus-visible,[aria-current]) span {color:var(--main-color);}
 
-.stat-label {
-  font-size: 12px;
-  color: #999;
+/* Keep one underline in place while the content route changes. */
+.nav-links::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  bottom: 0;
+  width: calc(var(--tab-width) - 8px);
+  height: 2px;
+  border-radius: 2px;
+  background: var(--main-color);
+  opacity: 0;
+  transform: translateX(calc(var(--index, 0) * (var(--tab-width) + var(--gap))));
+  transition: transform 220ms var(--workbench-ease), opacity 130ms;
+}
+.nav-links:has([aria-current])::after {opacity: 1;}
+.nav-links:has(:nth-child(2)[aria-current]) {--index: 1;}
+.nav-links:has(:nth-child(3)[aria-current]) {--index: 2;}
+
+.container :deep(.section-header) {
+  display: flex;
+  align-items: center;
+  margin-bottom: 15px;
+}
+.container :deep(.section-title) {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font: 500 19px/30px var(--home-title);
+  color: var(--v_text1);
+}
+.container :deep(.section-desc) {
+  font: 400 14px/20px var(--home-ui);
+  font-variant-numeric: tabular-nums;
+  color: var(--v_text2);
+}
+.container :deep(.section-desc)::before {content: "·"; margin-right: 5px;}
+.container :deep(.video-content) {min-width:0;}
+.container :deep(.video-list) {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 20px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .action-btn:active {transform: scale(.98);}
+  .container :deep(.section-header),
+  .container :deep(.user-card) {animation: space-enter 180ms var(--workbench-ease) backwards;}
+}
+@keyframes space-enter {
+  from {opacity:0; translate:0 3px;}
+  to {opacity:1; translate:0 0;}
 }
 </style>

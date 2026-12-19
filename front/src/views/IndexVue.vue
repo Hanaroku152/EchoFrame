@@ -2,16 +2,13 @@
   <div class="index">
     <header class="home-masthead">
       <HeaderBar :isFixHeaderBar="true" />
-      <div class="home-banner">
-        <div class="home-banner__ornament" aria-hidden="true"></div>
-        <div class="home-banner__brand"><router-link to="/" aria-label="EchoFrame 首页">EchoFrame<span class="brand-spark">✦</span></router-link><span>让每一份热爱，都有回响</span></div>
-      </div>
+      <div class="home-banner" aria-hidden="true"></div>
     </header>
     <HeaderChannel />
     <main id="recommended-feed" class="main__layout">
       <div class="feed-heading">
-        <div class="feed-heading__title"><span class="feed-heading__mark"><el-icon><VideoPlay /></el-icon></span><h1>为你推荐</h1><span class="feed-heading__subtitle">发现有趣，遇见热爱</span></div>
-        <button class="refresh-feed" type="button" :disabled="isLoadingCumulative || checkingViewport || refreshing" @click="refreshRecommendations"><el-icon :class="{ 'is-spinning': refreshing }"><Refresh /></el-icon>{{ refreshing ? '更新中' : '换一换' }}</button>
+        <h1>为你推荐</h1>
+        <button class="refresh-feed" type="button" :aria-busy="refreshing" :disabled="isLoadingCumulative || checkingViewport || refreshing" @click="refreshRecommendations"><el-icon :key="refreshCycle" :class="{ 'is-spinning': refreshCycle > 0 }"><Refresh /></el-icon>{{ refreshing ? '更新中' : '换一换' }}</button>
       </div>
       <section class="recommended-container" aria-label="推荐视频" :aria-busy="loadingRecm">
         <div ref="feedGrid" class="container">
@@ -54,6 +51,7 @@ export default {
       // 是否正在加载随机推荐
       loadingRecm: true,
       refreshing: false,
+      refreshCycle: 0,
       recommendationOffset: 0,
       showBackToTop: false,
       // 推荐视频列表
@@ -105,6 +103,7 @@ export default {
     async refreshRecommendations() {
       if (this.isLoadingCumulative || this.checkingViewport || this.refreshing) return;
       this.refreshing = true;
+      this.refreshCycle += 1;
       this.feedPage = 1;
       try {
         if (await this.getVideoList(1)) {
@@ -198,19 +197,10 @@ export default {
 .index { --home-gutter: clamp(20px, 4vw, 96px); background: #fff; color: #18191c; min-height: 100vh; }
 .home-masthead { position: relative; }
 .home-banner { height: clamp(180px, 10vw, 240px); position: relative; overflow: hidden; background: #376950; }
-.home-banner__image { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center; }
-.home-banner__shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0, 20, 16, .42), transparent 65%); pointer-events: none; }
-.home-banner__brand { position: absolute; left: var(--home-gutter); bottom: 23px; display: flex; flex-direction: column; gap: 6px; color: #fff; text-shadow: 0 2px 10px #164b4070; }
-.home-banner__brand a { color: inherit; font-family: 'Trebuchet MS', sans-serif; font-weight: 900; letter-spacing: -2px; font-size: clamp(32px, 3vw, 49px); text-decoration: none; }
-.brand-spark { display: inline-block; color: #d6fba4; font-size: .58em; margin-left: 8px; transform: translateY(-12px); }
-.home-banner__brand > span { font-size: 12px; letter-spacing: 3px; }
 .main__layout { width: 100%; max-width: 2160px; padding: 0 var(--home-gutter) 64px; margin: 0 auto; }
 .feed-heading { display: flex; align-items: center; justify-content: space-between; margin: 2px 0 20px; }
-.feed-heading__title { display: flex; align-items: center; gap: 10px; }
-.feed-heading__mark { display: grid; place-items: center; background: #ffedf3; width: 29px; height: 29px; border-radius: 9px; color: #fb7299; font-size: 21px; }
 .feed-heading h1 { font-size: 19px; font-weight: 600; margin: 0; }
-.feed-heading__subtitle { margin-left: 5px; color: #9499a0; font-size: 12px; }
-.refresh-feed { display: flex; align-items: center; gap: 7px; border: 1px solid #e3e5e7; border-radius: 8px; height: 32px; padding: 0 12px; background: #fff; color: #61666d; cursor: pointer; font: inherit; font-size: 12px; }
+.refresh-feed { display: flex; align-items: center; gap: 7px; border: 0; border-radius: 8px; height: 32px; padding: 0 13px; background: #fff; color: #61666d; cursor: pointer; font: inherit; font-size: 12px; }
 .refresh-feed:hover { background: #f6f7f8; color: #00aeec; }
 .refresh-feed:disabled { cursor: wait; opacity: .55; }
 .container { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 28px 20px; width: 100%; align-items: start; }
@@ -229,16 +219,15 @@ export default {
 .home-tools button { display: grid; place-items: center; padding: 0; width: 48px; height: 48px; border: 1px solid #e3e5e7; border-radius: 10px; background: #fff; color: #61666d; cursor: pointer; font: inherit; }
 .home-tools button:hover { color: #00aeec; background: #f6f7f8; }
 .home-tools .el-icon { font-size: 20px; }
-.is-spinning { animation: spin 1s linear infinite; }
+.is-spinning { animation: spin 460ms var(--workbench-ease); }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (min-width: 2200px) { .container { grid-template-columns: repeat(6,minmax(0,1fr)); } }
 @media (max-width: 1199px) { .container { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 24px 16px; } }
 @media (max-width: 959px) { .index { --home-gutter: 24px; } .container { grid-template-columns: repeat(3,minmax(0,1fr)); } }
 @media (max-width: 600px) { .home-tools {right:calc(var(--page-tools-right) + 2px);} .home-tools button {width:44px;height:44px;} }
 @media (max-width: 699px) {
-  .index { --home-gutter: 16px; } .home-banner { height: 196px; } .home-banner__image { object-position: 58% center; }
-  .home-banner__brand { bottom: 19px; } .home-banner__brand > span { font-size: 10px; letter-spacing: 2px; }
-  .feed-heading { margin-bottom: 16px; } .feed-heading h1 { font-size: 17px; } .feed-heading__subtitle { display: none; }
+  .index { --home-gutter: 16px; } .home-banner { height: 196px; }
+  .feed-heading { margin-bottom: 16px; } .feed-heading h1 { font-size: 17px; }
   .container { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 24px 12px; }
   .recommended-swipe { grid-row: auto; height: auto; min-height: 0; aspect-ratio: 16 / 9; margin-bottom: 2px; }
   .no-more { font-size: 11px; gap: 10px; }

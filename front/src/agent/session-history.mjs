@@ -27,6 +27,7 @@ export function historicalTurns(messages, liveTurns) {
       turn = {runId: message.runId, message: '', events: [], historical: true, snapshot: {runId: message.runId, status: 'SUCCEEDED', createdAt: message.at}}
       turns.set(message.runId, turn)
     }
+    if (message.traceId) turn.snapshot.traceId = message.traceId
     if (message.role === 'user') turn.message = message.text
     else turn.snapshot.answer = {text: message.text}
   }

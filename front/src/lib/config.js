@@ -8,8 +8,8 @@ export function getDanmuWSUrl(videoId) {
 }
 
 export function getSearchHistoryKey() {
-    return "TIANMU_searchHistories"
+    return process.env.VUE_APP_PAGES === "true" ? "Tianmu.pages.search" : "TIANMU_searchHistories"
 }
 
-export const TIANMU_USER = "TIANMU_USER"
+export const TIANMU_USER = process.env.VUE_APP_PAGES === "true" ? "Tianmu.pages.user" : "TIANMU_USER"
 export const TIANMU_LOGIN = "TIANMU_LOGIN"

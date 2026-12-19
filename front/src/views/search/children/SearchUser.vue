@@ -17,7 +17,7 @@
           <div class="user-card" v-for="item in userList" :key="item.userId">
             <div class="user-info-card flex_start">
               <a
-                :href="`/user/${item.userId}`"
+                :href="$router.resolve(`/user/${item.userId}`).href"
                 target="_blank"
                 class="user-info-left"
               >
@@ -26,7 +26,7 @@
               <div class="user-content">
                 <h2 class="card-title">
                   <a
-                    :href="`/user/${item.userId}`"
+                    :href="$router.resolve(`/user/${item.userId}`).href"
                     target="_blank"
                     class="user-name"
                     :title="item.nickname"

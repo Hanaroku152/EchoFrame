@@ -19,5 +19,6 @@ const arcs = computed(() => donutArcs(props.segments))
 .donut-graphic circle{fill:none;stroke-width:9;}
 .donut-center{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;max-width:76px;}
 strong{font:500 18px/1.2 var(--workbench-ui);color:var(--workbench-ink);font-variant-numeric:tabular-nums;white-space:nowrap;}
-small,span{font:400 10px/1.4 var(--workbench-ui);color:var(--workbench-muted);}
+small{margin-inline-start:3px;}
+small,span{font:400 11px/1.4 var(--workbench-ui);color:var(--workbench-muted);}
 </style>

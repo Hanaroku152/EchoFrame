@@ -7,14 +7,14 @@ import { shouldExpireSession } from '@/lib/auth-session.mjs'
 export const useUserStore = defineStore("user", {
   state: () => ({
     // 当前用户
-    user: readStoredUser(),
+    user: process.env.VUE_APP_PAGES === 'true' ? { ...require('@/pages/identity').visitor } : readStoredUser(),
     sessionExpired: false,
     // 控制登录注册对话框的显示与隐藏
     dialogVisible: false,
   }),
   getters: {
     // 登录态只由网站自己的认证 token 决定，避免布尔标记与凭证脱节。
-    isLogin: (state) => hasAuthToken(state.user),
+    isLogin: (state) => process.env.VUE_APP_PAGES === 'true' || hasAuthToken(state.user),
   },
   actions: {
     login(user) {
@@ -39,6 +39,7 @@ export const useUserStore = defineStore("user", {
       return true;
     },
     syncStoredUser(raw) {
+      if (process.env.VUE_APP_PAGES === 'true') return;
       this.sessionExpired = false;
       this.user = readStoredUser(raw);
     },

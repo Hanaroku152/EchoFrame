@@ -1,15 +1,15 @@
 <template>
   <div class="danmu-box" :class="{ 'is-open': isOpenDanmuBox }">
-    <div class="box-header" @click="changeDanmuBoxState">
-      <div class="arrow">
-        <i class="iconfont icon-arrow-down"></i>
-      </div>
-      <div class="title">弹幕列表</div>
-    </div>
-    <div class="box-body" id="danmu-box-body" style="height: 0px">
-      <div :style="`height: ${boxHeight - 44}px; overflow: hidden;`">
+    <button type="button" class="box-header" :aria-expanded="isOpenDanmuBox"
+      aria-controls="danmu-box-body" @click="isOpenDanmuBox = !isOpenDanmuBox">
+      <span class="arrow" aria-hidden="true"><i class="iconfont icon-arrow-down"></i></span>
+      <span class="title">弹幕列表</span>
+    </button>
+    <div class="box-body" id="danmu-box-body" :inert="!isOpenDanmuBox"
+      :style="{ height: isOpenDanmuBox ? bodyHeight : '0px' }">
+      <div class="danmu-content" :style="{ height: bodyHeight }">
         <div class="table-header">
-          <div class="btn-time" @click="resort(sortType === 0 ? 1 : 0)">
+          <button type="button" class="btn-time" @click="resort(sortType === 0 ? 1 : 0)">
             时间
             <span
               class="btn-icon"
@@ -33,8 +33,8 @@
                 ></path>
               </svg>
             </span>
-          </div>
-          <div class="btn-text" @click="resort(sortType === 2 ? 3 : 2)">
+          </button>
+          <button type="button" class="btn-text" @click="resort(sortType === 2 ? 3 : 2)">
             弹幕内容
             <span
               class="btn-icon"
@@ -58,7 +58,7 @@
                 ></path>
               </svg>
             </span>
-          </div>
+          </button>
         </div>
         <div class="table-body" :style="`height: ${boxHeight - 115}px;`">
           <ul class="dm-list">
@@ -133,26 +133,12 @@ export default {
     },
   },
   computed: {
+    bodyHeight() { return Math.max(0, this.boxHeight - 44) + "px"; },
     visibleDanmu() { return this.danmuList.slice((this.page - 1) * 20, this.page * 20); },
     pages() { return Math.max(1, Math.ceil(this.danmuList.length / 20)); },
     ...mapState(useUserStore, ["user"]),
   },
   methods: {
-    changeDanmuBoxState() {
-      this.isOpenDanmuBox = !this.isOpenDanmuBox;
-      const boxBody = document.getElementById("danmu-box-body");
-      if (this.isOpenDanmuBox) {
-        boxBody.style.cssText = `height: ${this.boxHeight - 44}px;`;
-        setTimeout(() => {
-          boxBody.style.cssText = "";
-        }, 300);
-      } else {
-        boxBody.style.cssText = `height: ${this.boxHeight - 44}px;`;
-        setTimeout(() => {
-          boxBody.style.cssText = "height: 0px;";
-        }, 0);
-      }
-    },
     // 秒转换分钟
     handleDuration(time) {
       return handleDuration(time);
@@ -189,13 +175,17 @@ export default {
 }
 
 .box-header {
-  background: #f1f2f3;
+  border: 0;
+  font: inherit;
+  text-align: left;
+  transition: color 140ms;
+  background: var(--workbench-sidebar);
   border-radius: 6px;
   -webkit-box-sizing: border-box;
   box-sizing: border-box;
   color: var(--text1);
   cursor: pointer;
-  height: 100%;
+  height: 44px;
   position: relative;
   width: 100%;
 }
@@ -221,7 +211,7 @@ export default {
 }
 
 .arrow .icon-arrow-down {
-  transition: transform 0.3s;
+  transition: transform 220ms var(--workbench-ease);
   transform: rotate(0);
   font-weight: 600;
 }
@@ -239,21 +229,21 @@ export default {
   position: relative;
 }
 
+.is-open .box-header {border-radius:6px 6px 0 0;}
+
 .box-body {
   -webkit-box-sizing: border-box;
   box-sizing: border-box;
   overflow: hidden;
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
-  -webkit-transition: height 0.3s;
-  transition: height 0.3s;
+  transition: height 220ms var(--workbench-ease);
+  border-radius: 0 0 8px 8px;
   width: 100%;
-  background-color: #fff;
+  background-color: var(--workbench-raised);
   position: relative;
 }
 
 .table-header {
-  background-color: #fff;
+  background-color: var(--workbench-raised);
   display: -webkit-box;
   display: -ms-flexbox;
   display: flex;
@@ -264,6 +254,7 @@ export default {
 
 .btn-time,
 .btn-text {
+  background: transparent;
   border: 0;
   -webkit-box-sizing: border-box;
   box-sizing: border-box;
@@ -309,7 +300,7 @@ export default {
   position: relative;
   overflow-y: scroll;
   overflow-x: hidden;
-  background-color: #fff;
+  background-color: var(--workbench-raised);
 }
 
 .table-body::-webkit-scrollbar {
@@ -318,7 +309,7 @@ export default {
 
 .table-body::-webkit-scrollbar-thumb {
   border-radius: 3px;
-  background-color: #ccc;
+  background-color: var(--workbench-ring);
 }
 
 .dm-list {
@@ -346,7 +337,7 @@ ul {
   position: relative;
 }
 
-.dm-info-row span {
+.dm-info-row > span {
   -webkit-box-sizing: border-box;
   box-sizing: border-box;
   display: inline-block;
@@ -420,13 +411,36 @@ ul {
 }
 
 .table-footer {
-  /* cursor: not-allowed; */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--text2);
   height: 31px;
   margin-top: 8px;
   position: relative;
   width: auto;
   z-index: 2;
-  border-bottom: 1px solid #f1f2f3;
+}
+
+.danmu-box .table-footer button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 4px;
+}
+.danmu-box .table-footer button:disabled {color:var(--text4);cursor:default;}
+.dm-info-row .feedback-like {flex:none;white-space:nowrap;}
+.dm-info-row {transition:background-color 140ms;}
+.dm-info-row:hover {background:var(--line_light);}
+.dm-info-row:hover .dm-info-time,
+.box-header:is(:hover,:focus-visible),
+.danmu-box .table-footer button:enabled:hover,
+.table-header button:hover {
+  color:var(--workbench-accent);
 }
 
 .btn-history {

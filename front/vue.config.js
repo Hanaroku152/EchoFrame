@@ -2,6 +2,9 @@ const { defineConfig } = require('@vue/cli-service')
 const path = require('path');
 const CompressionWebpackPlugin = require('compression-webpack-plugin')
 const CssMinimizerPlugin = require('css-minimizer-webpack-plugin');
+const pages = process.env.VUE_APP_PAGES === 'true'
+// An explicit false lets webpack discard demo-only imports in the regular site build.
+process.env.VUE_APP_PAGES = String(pages)
 module.exports = defineConfig({
   // 关闭语法检查eslint
   lintOnSave: process.env.NODE_ENV === 'production',
@@ -18,17 +21,30 @@ module.exports = defineConfig({
       // 当使用 title 选项时，
       // template 中的 title 标签需要是 <title><%= htmlWebpackPlugin.options.title %></title>
       title: 'EchoFrame',
+      pagesDemo: pages,
       // 在这个页面中包含的块，默认情况下会包含
       // 提取出来的通用 chunk 和 vendor chunk。
       chunks: ['chunk-vendors', 'chunk-common', 'index']
     },
   },
-  publicPath: '/',
+  publicPath: pages ? '/EchoFrame/' : '/',
   assetsDir: 'static',
   productionSourceMap: process.env.NODE_ENV === 'production' ? false : true, // 生产环境是否生成 sourceMap 文件，一般情况不建议打开,  // npm run build打包时js文件夹不会生成map文件
-  outputDir: 'dist', // 打包后的文件存放目录
+  outputDir: pages ? 'dist-pages' : 'dist', // 打包后的文件存放目录
   // Feature flag __VUE_PROD...，定义环境变量给源代码使用，从而解决vue3页面警告的问题
   chainWebpack: (config) => {
+    if (pages) {
+      config.plugin('pages-agent').use(require('webpack').NormalModuleReplacementPlugin, [
+        /^@\/api\/agent$/, path.resolve(__dirname, 'src/pages/agent.js')
+      ])
+      // Only ship media selected for the gallery, never the full materials directory.
+      config.plugin('copy').tap(([options]) => {
+        for (const { file } of require('./src/pages/videos.json')) {
+          options.patterns.push({ from: path.resolve(__dirname, '../materials', file), to: file })
+        }
+        return [options]
+      })
+    }
     config.plugin('define').tap((definitions) => {
       Object.assign(definitions[0], {
         __VUE_OPTIONS_API__: 'true',

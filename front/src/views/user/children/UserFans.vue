@@ -2,17 +2,15 @@
   <div class="relationFans">
     <div class="section-header">
       <h2 class="section-title">
-        <div class="title-text">
+        <span class="title-text">
           {{ $route.params.userId === user.userId ? "我" : "他" }}的粉丝
-        </div>
-        <div class="section-desc">
-          <span>·</span>
-          {{ fansList.length }}
-        </div>
+        </span>
+        <span class="section-desc" v-if="!loading">{{ fansList.length }}</span>
       </h2>
     </div>
     <div
       class="users-grid"
+      :aria-busy="loading"
       :style="
         fansList.length > 0
           ? ''
@@ -26,7 +24,7 @@
           :key="item.userId"
         ></UserCenterCardVue>
       </template>
-      <el-empty v-else description="暂无粉丝" />
+      <el-empty v-else-if="!loading" description="暂无粉丝" />
     </div>
   </div>
 </template>
@@ -44,6 +42,7 @@ export default {
   },
   data() {
     return {
+      loading: true,
       fansList: [],
     };
   },
@@ -62,6 +61,8 @@ export default {
         }
       } catch (error) {
         ElMessage.error(error);
+      } finally {
+        this.loading = false;
       }
     },
   },
@@ -72,29 +73,9 @@ export default {
 .relationFans {
   padding: 0 60px;
   margin-top: 30px;
-  .section-header {
-    display: flex;
-    align-items: center;
-    margin-bottom: 15px;
-    .section-title {
-      display: flex;
-      align-items: center;
-      .title-text {
-        font-weight: bold;
-        font-size: 24px;
-        font-weight: 600;
-        color: var(--v_text1);
-      }
-      .section-desc {
-        font-size: 16px;
-        margin-left: 6px;
-        color: var(--v_text2);
-      }
-    }
-  }
   .users-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 20px;
     margin-top: 20px;
   }

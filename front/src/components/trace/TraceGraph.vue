@@ -7,8 +7,8 @@ import { formatDuration, statusLabel, nodeDisplayName } from '@/trace/trace-data
 import { cardTitle, cardHighlight, visibleTraceEdges } from '@/trace/trace-presentation.mjs'
 import TraceIcon from './TraceIcon.vue'
 
-const props = defineProps({ trace: { type: Object, required: true }, graph: { type: Object, required: true }, expanded: { type: Set, required: true }, selectedId: String, mode: String, graphView: { type: String, default: 'sequence' } })
-const emit = defineEmits(['select', 'toggle'])
+const props = defineProps({ trace: { type: Object, required: true }, graph: { type: Object, required: true }, expanded: { type: Set, required: true }, selectedId: String, hoveredId: String, mode: String, graphView: { type: String, default: 'sequence' } })
+const emit = defineEmits(['select', 'toggle', 'hover'])
 const instance = shallowRef(null)
 const panel = shallowRef(null)
 const nodes = computed(() => props.graph.nodes.map((node) => ({ ...node,
@@ -37,13 +37,16 @@ async function fit(readable = true) {
   if (!canvas || !nodes.value.length) return
   if (readable !== false && viewport.zoom < 0.8) {
     const ys = nodes.value.map(node => node.position.y)
-    flow.setViewport({ x: 28, y: canvas.clientHeight * 0.38 - (Math.min(...ys) + Math.max(...ys) + 64) / 2, zoom: 1 }, { duration: 0 })
+    const focus = process.env.VUE_APP_PAGES === 'true' && props.trace.demo && nodes.value.find(node => node.selected)
+    const x = focus ? Math.min(28, Math.max(canvas.clientWidth - 184 - Math.max(...nodes.value.map(node => node.position.x)),
+      (canvas.clientWidth - 156) / 2 - focus.position.x)) : 28
+    flow.setViewport({ x, y: canvas.clientHeight * 0.45 - (Math.min(...ys) + Math.max(...ys) + 64) / 2, zoom: 1 }, { duration: 0 })
     return
   }
   const top = Math.min(...nodes.value.map(node => node.position.y * viewport.zoom + viewport.y))
   // Place the complete flow slightly above the canvas centre, leaving room
   // towards the timeline without clipping the highest parallel branch.
-  const lift = Math.max(0, Math.min(64, canvas.clientHeight * 0.12, top - 24))
+  const lift = Math.max(0, Math.min(24, canvas.clientHeight * 0.05, top - 24))
   flow.setViewport({ ...viewport, y: viewport.y - lift }, { duration: 0 })
 }
 const fitAnimated = () => fit(false)
@@ -59,8 +62,9 @@ function panSegment(direction) {
   const maxX = 28 - left * viewport.zoom
   const minX = Math.min(maxX, canvas.clientWidth - 28 - right * viewport.zoom)
   const x = Math.max(minX, Math.min(maxX, viewport.x - direction * canvas.clientWidth * 0.7))
-  flow.setViewport({ ...viewport, x }, { duration: 180 })
+  flow.setViewport({ ...viewport, x }, { duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180 })
 }
+const zoomDuration = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 140
 function ready(flow) { instance.value = flow; nextTick(fit) }
 const nodeTone = node => ['memory_restore','memory_write','memory_dream','memory_request'].includes(node.cardKind) ? 'memory' : ['faq','intent','emotion','clarification','merge','background','work','memory','compaction'].includes(node.cardKind) ? node.cardKind : node.cardKind === 'tool' || node.kind === 'TOOL' ? 'tool' : node.kind === 'MODEL' || node.cardKind === 'model' ? 'model' : 'stage';
 const stackCount = node => node.children?.length || node.repeatCount || 0
@@ -98,11 +102,16 @@ watch(() => props.selectedId, async () => {
           <BaseEdge :id="edge.id" :path="edgePath(edge)" :marker-end="edge.markerEnd" :style="edge.style" />
         </template>
         <template #node-trace="{ data, selected }">
-          <div class="trace-node" :title="data.summary" :class="[{ 'is-selected': selected, 'is-stack': data.children?.length && !expanded.has(data.id), 'is-failed': ['FAILED','TIMED_OUT'].includes(data.status) }, `tone-${nodeTone(data)}`]" :data-testid="`trace-node-${data.id}`">
+          <div class="trace-node" @mouseenter="emit('hover', data.id)" @mouseleave="emit('hover', null)" :title="[...new Set([cardHighlight(data), data.summary].filter(Boolean))].join('\n')" :class="[{ 'is-selected': selected, 'is-linked': data.id === hoveredId, 'is-stack': data.children?.length && !expanded.has(data.id), 'is-failed': ['FAILED','TIMED_OUT'].includes(data.status) }, `tone-${nodeTone(data)}`]" :data-testid="`trace-node-${data.id}`">
             <Handle type="target" :position="Position.Left" :connectable="false" />
             <span class="node-name" :aria-label="`${cardTitle(data)}，${statusLabel(data.status)}`">{{ cardTitle(data) }}</span>
-            <span class="node-highlight" :title="cardHighlight(data)">{{ cardHighlight(data) }}</span>
-            <span class="node-facts"><span :class="{error:['FAILED','TIMED_OUT'].includes(data.status)}">{{ statusLabel(data.status) }}</span><span>{{ data.durationLabel || formatDuration(data.durationMs) }}</span></span>
+            <span class="node-facts">
+              <span v-if="data.status === 'SUCCEEDED'" class="node-success" :title="statusLabel(data.status)" role="img" :aria-label="statusLabel(data.status)">
+                <TraceIcon name="check" :size="14" />
+              </span>
+              <span v-else :class="{error:['FAILED','TIMED_OUT'].includes(data.status), running:data.status === 'RUNNING'}">{{ statusLabel(data.status) }}</span>
+              <span>{{ data.durationLabel || formatDuration(data.durationMs) }}</span>
+            </span>
             <button v-if="data.children?.length && !expanded.has(data.id)" type="button" class="cluster-toggle nodrag nopan" aria-expanded="false" :aria-label="`展开 ${cardTitle(data)}`" :title="`包含 ${stackCount(data)} 个步骤，点击展开`" @click.stop="emit('toggle', data.id)">×{{ stackCount(data) }}</button>
 
             <Handle type="source" :position="Position.Right" :connectable="false" />
@@ -113,8 +122,8 @@ watch(() => props.selectedId, async () => {
         <button type="button" aria-label="查看上一段流程" title="上一段流程" @click="panSegment(-1)"><TraceIcon name="chevron" :size="16" class="previous-segment" /></button>
         <button type="button" aria-label="查看下一段流程" title="下一段流程" @click="panSegment(1)"><TraceIcon name="chevron" :size="16" /></button>
         <span />
-        <button type="button" aria-label="缩小调用图" title="缩小" @click="instance?.zoomOut({ duration: 0 })"><TraceIcon name="minus" :size="16" /></button>
-        <button type="button" aria-label="放大调用图" title="放大" @click="instance?.zoomIn({ duration: 0 })"><TraceIcon name="plus" :size="16" /></button>
+        <button type="button" aria-label="缩小调用图" title="缩小" @click="instance?.zoomOut({ duration: zoomDuration() })"><TraceIcon name="minus" :size="16" /></button>
+        <button type="button" aria-label="放大调用图" title="放大" @click="instance?.zoomIn({ duration: zoomDuration() })"><TraceIcon name="plus" :size="16" /></button>
         <button type="button" aria-label="返回时间起点" title="返回时间起点" @click="resetView">起点</button>
         <span />
         <button type="button" aria-label="适应画布" title="适应画布" @click="fitAnimated"><TraceIcon name="fit" :size="16" /></button>
@@ -141,7 +150,6 @@ watch(() => props.selectedId, async () => {
 .graph-canvas { position: relative; flex: 1; min-height: 300px; background: radial-gradient(var(--workbench-border) .6px, transparent .6px) 0 0 / 20px 20px, var(--workbench-paper); }
 .graph-canvas :deep(.vue-flow) { position: absolute; inset: 0; }
 .trace-node { position: relative; width: 248px; height: 116px; background: var(--workbench-raised); border: 1px solid var(--workbench-border); border-radius: 10px; padding: 12px; color: var(--workbench-ink); cursor: pointer; box-shadow: 0 2px 7px rgba(41,39,34,0.016); }
-.trace-node.is-stack { box-shadow: 3px 4px 0 -1px var(--workbench-paper), 3px 4px 0 0 var(--workbench-border), 6px 8px 0 -1px var(--workbench-paper), 6px 8px 0 0 var(--workbench-border); }
 .cluster-toggle { position: absolute; right: 6px; top: -13px; border: 1px solid var(--workbench-border); background: var(--workbench-paper); color: var(--workbench-accent); border-radius: 6px; padding: 2px 7px; font-size: 12px; cursor: pointer; }
 .cluster-toggle:focus-visible { outline: 2px solid var(--workbench-accent); outline-offset: 2px; }
 .node-time { position: absolute; left: 0; top: 128px; color: var(--workbench-muted); font: 12px var(--workbench-ui); white-space: nowrap; }
@@ -158,9 +166,6 @@ watch(() => props.selectedId, async () => {
 .kind-model { border-color: var(--workbench-border); background: var(--workbench-paper); }.kind-model .node-icon { color: var(--workbench-accent); }
 .kind-tool { border-color: var(--workbench-success-soft); background: var(--workbench-success-soft); }.kind-tool .node-icon { color: var(--workbench-success); }
 .trace-node.is-failed { border-color: var(--workbench-muted); background: var(--workbench-paper); }
-.trace-node:hover { border-color: var(--workbench-accent); }
-.trace-node.is-selected { border-color: var(--workbench-accent); background: var(--workbench-paper); box-shadow: 0 0 0 3px rgba(41,39,34,0.169), 0 4px 14px rgba(41,39,34,0.039); }
-.trace-node.is-stack.is-selected { box-shadow: 3px 4px 0 -1px var(--workbench-paper), 3px 4px 0 0 var(--workbench-accent), 6px 8px 0 -1px var(--workbench-paper), 6px 8px 0 0 var(--workbench-muted); }
 .trace-node :deep(.vue-flow__handle) { width: 5px; height: 5px; min-width: 5px; min-height: 5px; background: var(--workbench-muted); border: 2px solid var(--workbench-raised); }
 .trace-node.is-selected :deep(.vue-flow__handle) { background: var(--workbench-accent); }
 .graph-canvas :deep(.vue-flow__node:focus-visible) { outline: 3px solid var(--workbench-muted); outline-offset: 4px; border-radius: 10px; }
@@ -183,11 +188,9 @@ watch(() => props.selectedId, async () => {
 .graph-titlebar {background:var(--workbench-raised);flex-wrap:wrap;}
 .graph-canvas {background:radial-gradient(var(--workbench-border) .6px,transparent .6px) 0 0/20px 20px,var(--workbench-paper);}
 .trace-node {color:var(--workbench-ink);background:var(--workbench-raised);border-color:var(--workbench-border);}
-.trace-node.is-stack {box-shadow:3px 4px 0 -1px var(--workbench-paper),3px 4px 0 0 var(--workbench-border),6px 8px 0 -1px var(--workbench-raised),6px 8px 0 0 var(--workbench-border);}
 .kind-model {background:var(--workbench-raised);border-color:var(--workbench-border);}.kind-model .node-icon,.model-dot{color:var(--workbench-accent);}.model-dot{background:var(--workbench-accent);}
 .kind-tool {background:var(--workbench-raised);border-color:var(--workbench-border);}.kind-tool .node-icon{color:var(--workbench-success);}.tool-dot{background:var(--workbench-success);}
 .trace-node.is-failed {background:var(--workbench-error-soft);border-color:var(--workbench-error);}
-.trace-node.is-selected,.trace-node.is-stack.is-selected {background:var(--workbench-sidebar);border-color:var(--workbench-ring-deep);box-shadow:var(--workbench-ring-shadow);}
 .node-status.failed,.node-status.timed_out {background:var(--workbench-error);}.node-table .status-failed,.node-table .status-timed_out{color:var(--workbench-error);}
 .cluster-toggle {background:var(--workbench-raised);border-color:var(--workbench-border);color:var(--workbench-accent);}
 .graph-controls {background:var(--workbench-raised);}.graph-controls button{color:var(--workbench-muted);}
@@ -204,15 +207,11 @@ watch(() => props.selectedId, async () => {
 .graph-canvas {background:var(--workbench-paper);min-height:240px;}
 .trace-node {width:136px;height:48px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;padding:5px 10px;gap:2px;border:1px solid transparent;border-radius:7px;box-shadow:none;box-sizing:border-box;}
 .node-name {font-size:13px;font-weight:500;line-height:18px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.node-highlight {font-size:11px;line-height:16px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.82;}
 .trace-node.tone-model {background:var(--workbench-soft);color:#83462f;}
 .trace-node.tone-tool {background:var(--workbench-success-soft);color:var(--workbench-success);}
 .trace-node.tone-stage {background:var(--workbench-sidebar);color:var(--workbench-charcoal);}
-.trace-node.is-selected,.trace-node.is-stack.is-selected {border-color:currentColor;box-shadow:0 0 0 1px currentColor;}
 .trace-node.is-failed {border-color:var(--workbench-error);}
-.trace-node:hover {border-color:currentColor;}
 .trace-node :deep(.vue-flow__handle) {opacity:0;}
-.trace-node.is-stack {box-shadow:2px 3px 0 -1px var(--workbench-paper),2px 3px 0 0 var(--workbench-border);}
 .trace-node.tone-faq {background:var(--workbench-raised);color:var(--workbench-muted);border-color:var(--workbench-border);}
 .trace-node.tone-intent {background:var(--workbench-soft);color:#83462f;}
 .trace-node.tone-emotion {background:var(--workbench-sidebar);color:var(--workbench-charcoal);}
@@ -223,7 +222,6 @@ watch(() => props.selectedId, async () => {
 .trace-node.tone-memory {background:#e9ede2;color:var(--workbench-success);}
 .trace-node.tone-compaction {background:#eee8dd;color:#71604c;}
 .trace-node.is-failed {border-color:var(--workbench-error);}
-.trace-node.is-selected,.trace-node.is-stack.is-selected {border-color:var(--workbench-ring-deep);box-shadow:var(--workbench-ring-shadow);}
 .cluster-toggle {top:-9px;right:-8px;font-size:10px;font-weight:500;padding:1px 5px;min-width:27px;height:18px;line-height:14px;border:0;border-radius:6px;background:var(--workbench-raised);color:var(--workbench-muted);box-shadow:var(--workbench-ring-shadow);font-variant-numeric:tabular-nums;}
 .cluster-toggle:hover {background:var(--workbench-sidebar);color:var(--workbench-ink);}
 .trace-node.is-failed {border-color:var(--workbench-error);}
@@ -231,21 +229,66 @@ watch(() => props.selectedId, async () => {
 .graph-controls {gap:3px;padding:5px;border-color:var(--workbench-border);box-shadow:0 2px 8px rgba(20,20,19,.04);}
 .graph-controls button {min-width:30px;min-height:30px;justify-content:center;align-items:center;}
 .node-name {font-size:13px;letter-spacing:.01em;}
-.node-highlight {opacity:.8;}
 .trace-node {height:56px;padding:7px 10px;gap:3px;}
 .node-name {font-size:13px;line-height:19px;letter-spacing:.02em;}
-.node-highlight {font-size:12px;line-height:18px;letter-spacing:.01em;opacity:1;}
-.trace-node.is-selected,.trace-node.is-stack.is-selected {border-color:var(--workbench-accent);box-shadow:0 0 0 1px var(--workbench-accent);}
-.trace-node.is-selected .node-name {font-weight:600;}
-.trace-node.is-failed.is-selected {border-color:var(--workbench-error);box-shadow:0 0 0 1px var(--workbench-error);}
+
 </style>
 <style scoped>
-.trace-node{width:156px;height:64px;padding:6px 10px;gap:2px;}
-.node-name{font-size:12px;font-weight:600;line-height:17px;letter-spacing:0;}
-.node-highlight{font-size:11px;line-height:14px;letter-spacing:0;}
-.node-facts{display:flex;justify-content:space-between;gap:8px;width:100%;font:400 10px/12px var(--workbench-ui);color:var(--workbench-muted);font-variant-numeric:tabular-nums;white-space:nowrap;}
-.node-facts .error{color:var(--workbench-error);}
-.graph-canvas{min-height:220px;}
-.trace-node.tone-model,.trace-node.tone-intent{color:var(--workbench-ink);}
-.trace-node.tone-tool,.trace-node.tone-memory{background:var(--workbench-success-soft);color:var(--workbench-success);}
+.trace-node {
+  width: 156px;
+  border: 0;
+  box-shadow: none;
+  height: 64px;
+  padding: 6px 8px;
+  align-items: center;
+  text-align: center;
+  gap: 4px;
+  border-radius: 7px;
+}
+.trace-node:not(.is-selected):not(.is-failed) {
+  background: #fff;
+  color: var(--workbench-ink);
+}
+.trace-node.is-selected:not(.is-failed) {
+  background: var(--workbench-soft);
+  color: var(--workbench-ink);
+}
+.node-name { font: 500 15px/21px var(--workbench-heading); letter-spacing: normal; }
+.node-facts {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  font: 400 13px/17px var(--workbench-ui);
+  color: var(--workbench-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.trace-node.is-selected:not(.is-failed) .node-name { color: var(--workbench-accent-hover); }
+.trace-node.is-failed { background: var(--workbench-error-soft); color: var(--workbench-error); }
+.graph-canvas .graph-controls { border: 0; }
+.trace-node .cluster-toggle { right: 0; box-shadow: none; background: var(--workbench-sidebar); }
+.node-success { display: flex; color: var(--workbench-success); }
+.node-success :deep(svg) {stroke-width: 2;}
+.trace-node.is-selected:not(.is-failed) .node-success {color:var(--workbench-accent-hover);}
+.trace-node.is-selected:not(.is-failed)::after {
+  content:"";
+  position:absolute;
+  bottom:0;
+  left:calc(50% - 12px);
+  width:24px;
+  height:2px;
+  background:var(--workbench-accent);
+  border-radius:2px;
+  pointer-events:none;
+}
+@media (prefers-reduced-motion:no-preference) {
+  .trace-node.is-selected::after {animation:selection-in 160ms var(--workbench-ease);}
+  @keyframes selection-in {from {opacity:0;transform:scaleX(.4);}}
+}
+.node-facts .running { color: var(--workbench-accent); font-weight: 600; }
+.node-facts .error { color: var(--workbench-error); }
+.graph-canvas { min-height: 220px; }
+.graph-controls { padding: 3px; gap: 1px; border-radius: 7px; box-shadow: none; }
 </style>

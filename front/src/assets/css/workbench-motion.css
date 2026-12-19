@@ -21,16 +21,16 @@
 .assistant-launcher.assistant-launcher.assistant-launcher {transition:transform var(--workbench-motion-reveal) var(--workbench-ease),background-color var(--workbench-motion-fast),box-shadow var(--workbench-motion-reveal);}
 .assistant-launcher.assistant-launcher:hover {transform:translateY(-2px);box-shadow:var(--workbench-popover-shadow);}
 .assistant-launcher.assistant-launcher:active {transform:scale(.96);}
-#app .assistant-panel-enter-active {transition:transform var(--workbench-motion-panel) var(--workbench-ease-decelerate),opacity var(--workbench-motion-reveal) ease-out;}
+#app .assistant-panel-enter-active {transition:transform 240ms var(--workbench-ease-decelerate),opacity var(--workbench-motion-reveal) ease-out;}
 #app .assistant-panel-leave-active {transition:transform var(--workbench-motion-reveal) ease-in,opacity var(--workbench-motion-fast) ease-in;pointer-events:none;}
 #app .assistant-panel-enter-from,#app .assistant-panel-leave-to {transform:translateX(100%);opacity:0;}
 
 .workbench-popover-enter-active {transition:transform var(--workbench-motion-reveal) var(--workbench-ease-popover),opacity var(--workbench-motion-fast) ease-out;}
 .workbench-popover-leave-active {transition:transform var(--workbench-motion-fast) ease-in,opacity var(--workbench-motion-fast) ease-in;}
 .workbench-popover-enter-from,.workbench-popover-leave-to {transform:translateY(6px) scale(.97);opacity:0;}
-#app .assistant-host .chat-composer {border-color:var(--workbench-border);border-radius:12px;box-shadow:none;transition:border-color var(--workbench-motion-fast),background-color var(--workbench-motion-reveal);}
+#app .assistant-host .chat-composer {border-color:transparent;border-radius:16px;box-shadow:0 4px 20px rgba(38,34,24,.045);transition:border-color var(--workbench-motion-fast),background-color var(--workbench-motion-reveal);}
 #app .chat-composer {container-type:inline-size;}
-#app .assistant-host .chat-composer:hover {border-color:var(--workbench-ring);box-shadow:none;}
+#app .assistant-host .chat-composer:hover {border-color:transparent;box-shadow:0 5px 22px rgba(38,34,24,.075);}
 #app .assistant-host .chat-composer:focus-within {border-color:var(--workbench-focus);box-shadow:none;}
 #app .composer-wrap {position:relative;}
 #app .jump-to-latest {position:absolute;bottom:calc(100% + 8px);left:50%;translate:-50% 0;display:flex;align-items:center;justify-content:center;gap:6px;z-index:2;border:0;border-radius:20px;background:var(--workbench-raised);color:var(--workbench-charcoal);box-shadow:var(--workbench-popover-shadow);padding:7px 12px;font:12px/1.5 var(--workbench-ui);white-space:nowrap;cursor:pointer;}
@@ -39,22 +39,41 @@
 @keyframes workbench-content-enter {from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
 @keyframes workbench-history-enter {from{opacity:0;transform:translateX(-12px)}to{opacity:1;transform:translateX(0)}}
 @keyframes workbench-breathe {0%,100%{opacity:.45;transform:scale(.9)}50%{opacity:1;transform:scale(1)}}
-#app .workspace-intro {animation:workbench-content-enter 360ms var(--workbench-ease) both;}
+#app .workspace-intro {animation:assistant-reveal 200ms var(--workbench-ease) both;}
 #app .suggestion-grid button {transition:background-color var(--workbench-motion-reveal),box-shadow var(--workbench-motion-reveal),transform var(--workbench-motion-fast) var(--workbench-ease);}
-#app .suggestion-grid button:hover {transform:translateY(-1px);box-shadow:0 0 0 var(--workbench-hairline) var(--workbench-ring);}
 #app .suggestion-grid button:active {transform:scale(.99);}
 #app .history-open .workspace-sidebar {animation:workbench-history-enter 220ms var(--workbench-ease) both;}
 #app .working-dot {animation:workbench-breathe 2.4s ease-in-out infinite;}
 #app .status-badge {transition:background-color var(--workbench-motion-reveal),color var(--workbench-motion-reveal);}
-#app .analysis-turn {animation:workbench-content-enter 260ms var(--workbench-ease) both;}
+@keyframes assistant-reveal {from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+#app .analysis-turn.fresh-turn {animation:assistant-reveal 180ms var(--workbench-ease) both;}
 #app .user-question p {border-radius:18px 18px 5px 18px;}
-#app .home-banner__brand,#app .feed-heading {animation:workbench-content-enter 400ms var(--workbench-ease) both;}
-#app .index .video-card {animation:workbench-content-enter 360ms var(--workbench-ease) both;animation-delay:calc(min(var(--card-order,0),5)*35ms);}
 #app .video-card__image img {transition:transform 360ms var(--workbench-ease);}
 @media(hover:hover){#app .video-card__image:hover img{transform:scale(1.025);}}
+@keyframes home-content-in {
+  from {opacity:0;translate:0 4px}
+  to {opacity:1;translate:0 0}
+}
+#app :is(.index,.space) .video-card__image img {transform:none;}
+@media(prefers-reduced-motion:no-preference) {
+  #app .feed-heading {animation:home-content-in 200ms var(--workbench-ease) backwards;}
+  #app :is(.index,.space) .video-card {
+    animation:home-content-in 180ms var(--workbench-ease) backwards;
+    animation-delay:calc(min(var(--card-order,0),4)*22ms);
+  }
+  #app .index :is(.shortcut-circle .el-icon,.upload-buttom .iconfont) {transition:transform 240ms var(--workbench-ease);}
+  #app :is(.index,.space) :is(.header-category,.channel-utilities a,.video-card__info--owner,.nav-search-btn,#nav-searchform) {
+    transition:color 140ms,background-color 140ms,border-color 140ms;
+  }
+  #app :is(.index,.space) .video-card__image img {transition:transform 280ms var(--workbench-ease);}
+  @media(hover:hover) {
+    #app .index .upload-buttom:hover .iconfont {transform:translateY(-2px);}
+    #app :is(.index,.space) .video-card__image:hover img {transform:scale(1.022);}
+  }
+}
 #app .header-bar :is(.search-panel,.avatar-panel-popover) {animation:workbench-content-enter var(--workbench-motion-reveal) var(--workbench-ease);box-shadow:var(--workbench-popover-shadow);}
 #app .trace-node {transition:background-color var(--workbench-motion-reveal),box-shadow var(--workbench-motion-fast),border-color var(--workbench-motion-fast);}
-#app .trace-node:hover {box-shadow:0 0 0 1px currentColor;}
+#app .trace-node:not(.is-selected):not(.is-failed):is(:hover,.is-linked) {background:var(--workbench-sidebar);}
 #app .inspector-content {animation:workbench-content-enter 180ms var(--workbench-ease) both;}
 #app .view-tabs {position:relative;}
 #app .view-tabs button {transition:color var(--workbench-motion-fast),border-color var(--workbench-motion-fast);}

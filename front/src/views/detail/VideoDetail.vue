@@ -6,7 +6,7 @@
       <div ref="playerColumn" class="left-container">
         <!-- 标题、排名、播放数、弹幕数、发布时间 -->
         <div class="video-info-container">
-          <h1 title="视频标题" class="video-title">{{ videoDetail.title }}</h1>
+          <h1 :title="videoDetail.title" class="video-title">{{ videoDetail.title }}</h1>
           <div class="video-info-detail">
             <div class="video-info-detail-list">
               <span class="view item">
@@ -139,7 +139,7 @@
               :key="index"
             >
               <a
-                :href="`/search/video?keyword=${item}`"
+                :href="$router.resolve(`/search/video?keyword=${item}`).href"
                 target="_blank"
                 class="tag-link"
                 >{{ item }}</a
@@ -165,7 +165,7 @@
               <div class="up-info--left">
                 <div class="up-avatar-wrap">
                       <a
-                        :href="`/user/${videoUserInfo.userId}`"
+                        :href="$router.resolve(`/user/${videoUserInfo.userId}`).href"
                         target="_blank"
                         rel="noopener"
                         :aria-label="`查看 ${videoUserInfo.nickname || '创作者'} 的主页`"
@@ -184,7 +184,7 @@
                 <div class="up-info__detail">
                   <div class="up-detail-top">
                     <a
-                      :href="`/user/${videoDetail.userId}`"
+                      :href="$router.resolve(`/user/${videoDetail.userId}`).href"
                       target="_blank"
                       rel="noopener"
                       :title="videoUserInfo.nickname"
@@ -219,10 +219,14 @@
               </div>
             </div>
           </div>
-            <section class="operations-entry" aria-label="个人助理">
-            <div class="operations-entry-heading"><span class="operations-icon">✦</span><div><strong>EchoFrame个人助理</strong><span>你的观看与创作搭档</span></div><small>AI</small></div>
-            <p>了解视频内容，探索精彩片段，<br>随时和你的助理聊聊。</p>
-            <button class="open-assistant" @click="openAssistant">和助手聊聊 <span>↗</span></button>
+          <section class="operations-entry" aria-label="个人助理">
+            <button type="button" class="open-assistant" @click="openAssistant">
+              <span class="operations-entry-heading">
+                <EchoMark /><strong>个人助手</strong>
+                <time v-if="playbackLabel">{{ playbackLabel }}</time>
+              </span>
+              <span class="assistant-invite">{{ pages ? '查看对话示例' : '问问这条视频' }}<span aria-hidden="true">↗</span></span>
+            </button>
           </section>
           <!-- 弹幕组件 -->
           <DanmuBox
@@ -290,6 +294,7 @@ import {
 } from "@/api/video";
 import { toRaw, markRaw } from "vue";
 import { createDanmakuHistoryLoader } from "@/lib/danmaku-history.mjs";
+import EchoMark from "@/components/agent/EchoMark.vue";
 import { useAssistantStore } from '@/store/assistant';
 import { useUserStore } from "@/store/user";
 import { mapState, mapActions } from "pinia";
@@ -299,6 +304,7 @@ import { renderVideoDescription } from '@/lib/video-description.mjs';
 export default {
   name: "VideoDetail",
   components: {
+    EchoMark,
     CommentIndex,
     HeaderBar,
     Artplayer,
@@ -308,6 +314,7 @@ export default {
   },
   data() {
     return {
+      pages: process.env.VUE_APP_PAGES === 'true',
       socket: null,
       videoDetail: {}, //视频详细信息
       commentCount: 0, //评论数
@@ -399,6 +406,11 @@ export default {
     this.closeWebSocket();
   },
   computed: {
+    playbackLabel() {
+      const page = useAssistantStore().page;
+      if (page?.videoId !== String(this.videoDetail.videoId) || page.playbackMs == null) return "";
+      return handleDuration(Math.floor(page.playbackMs / 1000));
+    },
     assistantOpen() { return useAssistantStore().open; },
     assistantSeekRequest() { return useAssistantStore().seekRequest; },
     authorDescription() { return String(this.videoUserInfo.description || '').trim(); },
@@ -581,6 +593,7 @@ export default {
       this.commentCount -= delCount;
     },
     connectWebSocket() {
+      if (process.env.VUE_APP_PAGES === 'true') return;
       const socketUrl = getDanmuWSUrl(this.$route.params.videoId);
       this.socket = new WebSocket(socketUrl);
       this.socket.onopen = this.handleWSOpen;
@@ -645,6 +658,7 @@ export default {
     },
     // 发弹幕
     sendDanmu(danmu) {
+      if (this.pages) return ElMessage.info('体验版仅播放示例弹幕，不会公开发送。');
       this.isSelfDanmu = false;
       if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
         ElMessage.warning('弹幕连接尚未就绪，请稍后重试');
@@ -977,7 +991,7 @@ export default {
         // 中途取消长按直接返回
         if (!this.buttons.like.active) return;
 
-        this.buttons.like.element.classList.add("shake");
+        this.buttons.like.element.classList.add("is-holding");
         ["collect", "coin"].forEach((k) => {
           this.buttons[k].canvas.style.display = "block";
         });
@@ -989,7 +1003,6 @@ export default {
           ]);
           // 仅当仍处于激活状态时触发
           if (this.buttons.like.active) {
-            // this.triggerScaleAnimation();
             // 进度条完成后向后端发起网络请求
             const res = await this.handleTriple();
             if (res.code === 200) {
@@ -1011,7 +1024,7 @@ export default {
       clearTimeout(this.pressTimer);
       // 清除激活状态[1](@ref)
       this.buttons.like.active = false;
-      this.buttons.like.element.classList.remove("shake");
+      this.buttons.like.element.classList.remove("is-holding");
       Object.keys(this.buttons).forEach((k) => {
         this.buttons[k].canvas.style.display = "none";
         this.buttons[k].progress = 0;
@@ -1047,26 +1060,13 @@ export default {
       });
     },
     triggerScaleAnimation() {
-      // 执行放大动画
-      const animations = Object.keys(this.buttons).map((key) => {
-        return new Promise((resolve) => {
-          const btn = this.buttons[key].element;
-          btn.classList.add("scale-animation");
-          btn.addEventListener(
-            "animationend",
-            () => {
-              btn.classList.remove("scale-animation");
-              resolve();
-            },
-            { once: true }
-          );
-        });
-      });
-
-      // 所有动画完成后重置状态
-      Promise.all(animations).then(() => {
-        this.endLongPress("like");
-      });
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      for (const { element } of Object.values(this.buttons)) {
+        element.animate(
+          [{ scale: 1 }, { scale: 1.08, offset: 0.4 }, { scale: 1 }],
+          { duration: 240, easing: 'ease-out' }
+        );
+      }
     },
     // 三连动画方法结束
   },
@@ -1074,15 +1074,36 @@ export default {
 </script>
 
 <style scoped>
-.operations-entry { margin: 0 0 18px; padding: 21px; border: 1px solid #f0e1ed; border-radius: 14px; background: radial-gradient(ellipse at top right, #f4e7f9, transparent 65%), #fff8fb; }
-.operations-entry-heading { display: flex; align-items: center; gap: 10px; }
-.operations-icon { width: 36px; height: 36px; display: grid; place-items: center; border: 1px solid #eddaeb; border-radius: 11px; background: #fff7fc; color: #c583a9; font-size: 27px; }
-.operations-entry-heading strong { display: block; color: #5b465d; font-size: 14px; font-weight: 600; }
-.operations-entry-heading div > span { display: block; font-size: 10px; color: #b39aac; margin-top: 3px; }
-.operations-entry-heading small { margin-left: auto; font-size: 9px; letter-spacing: 1px; color: #be9eb5; background: #fff8fd; border: 1px solid #eadce9; border-radius: 4px; padding: 2px 5px; }
-.operations-entry p { color: #aa8fa3; font-size: 12px; line-height: 1.8; margin: 15px 0; }
-.open-assistant { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 10px 13px; border: 1px solid #e9cee0; border-radius: 8px; background: #fff; color: #b5789a; font-size: 12px; cursor: pointer; transition: background .2s; }
-.open-assistant:hover { background: #f9edf4; }
+.operations-entry {margin-bottom:18px;}
+.open-assistant {
+  width:100%;
+  display:grid;
+  gap:18px;
+  text-align:left;
+  border:0;
+  border-radius:12px;
+  background:var(--workbench-raised);
+  padding:18px 20px;
+  color:var(--text1);
+  cursor:pointer;
+}
+.operations-entry-heading,.assistant-invite {display:flex;align-items:center;gap:9px;}
+.operations-entry-heading svg {font-size:21px;color:var(--workbench-accent);}
+.operations-entry-heading strong {font:500 16px/24px var(--home-title);}
+.operations-entry-heading time {margin-left:auto;font-size:13px;color:var(--text2);font-variant-numeric:tabular-nums;}
+.assistant-invite {justify-content:space-between;font-size:14px;color:var(--text2);transition:color 150ms;}
+.assistant-invite span {font-size:18px;color:var(--workbench-accent);}
+.open-assistant:is(:hover,:focus-visible) .assistant-invite {color:var(--workbench-accent);}
+.tag-link:is(:hover,:focus-visible) {background: var(--workbench-soft);color: var(--workbench-accent-hover);}
+@media (prefers-reduced-motion: no-preference) {
+  .assistant-invite span, .video-toolbar-left-item .btn {
+    transition: transform 180ms var(--workbench-ease);
+  }
+  .open-assistant:is(:hover,:focus-visible) .assistant-invite span {transform: translate(2px,-2px);}
+  .video-toolbar-left-item:is(:hover,:focus-visible) .btn {transform: translateY(-1px);}
+  .video-toolbar-left-item:active .btn {transform: scale(.93);}
+  .video-toolbar-left-item .btn.is-holding {transform: scale(1.08);}
+}
 .video-container {
   width: 100%;
   padding: 64px 32px 0;
@@ -1098,7 +1119,7 @@ export default {
 }
 
 @media (min-width:1200px) {
-  .videoDetail {transition: padding-right 250ms ease;}
+  .videoDetail {transition: padding-right 250ms var(--workbench-ease);}
   .videoDetail--assistant-open {padding-right: clamp(640px,38vw,850px);box-sizing:border-box;}
   .videoDetail--assistant-open .video-container {
     width: 100%;
@@ -1198,7 +1219,6 @@ export default {
   padding-bottom: 12px; */
   padding: 8px 0;
   line-height: 28px;
-  border-bottom: 1px solid var(--line_regular);
 }
 
 .video-toolbar-left {
@@ -1370,7 +1390,7 @@ export default {
   font-size: 13px;
   padding: 0 12px;
   box-sizing: border-box;
-  transition: all 0.3s;
+  transition: color 150ms, background-color 150ms;
   display: -ms-inline-flexbox;
   display: inline-flex;
   -ms-flex-align: center;
@@ -1529,7 +1549,7 @@ export default {
 .recommend-list {
   margin-top: 22px;
 }
-.recommend-item { margin-bottom: 16px; }
+.recommend-item { margin: 0 -8px 10px; }
 .recommend-empty { margin: 0; padding: 12px 0; color: #777a72; font-size: 13px; }
 
 .rec-title {
@@ -1634,29 +1654,6 @@ export default {
 }
 
 /* 三连动画样式开始 */
-@keyframes scaleUp {
-  0%,
-  100% {
-    transform: scale(1);
-  }
-
-  50% {
-    transform: scale(1.2);
-  }
-}
-
-.scale-animation {
-  animation: scaleUp 0.5s ease-in-out;
-}
-
-.container {
-  display: flex;
-  gap: 40px;
-  align-items: center;
-  justify-content: center;
-  height: 100vh;
-}
-
 .btn {
   width: 50px;
   height: 50px;
@@ -1671,11 +1668,6 @@ export default {
   user-select: none;
 }
 
-/* 点赞按钮专用动画 */
-.btn.shake {
-  animation: shake 1.5s ease-in-out infinite;
-}
-
 .progress-ring {
   position: absolute;
   width: 100%;
@@ -1685,210 +1677,6 @@ export default {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-}
-
-/* @keyframes 用于点赞动画 */
-@keyframes shake {
-  2% {
-    transform: translate(0.5px, -0.5px) rotate(0.5deg);
-  }
-
-  4% {
-    transform: translate(-0.5px, 2.5px) rotate(0.5deg);
-  }
-
-  6% {
-    transform: translate(-1.5px, 2.5px) rotate(-0.5deg);
-  }
-
-  8% {
-    transform: translate(-1.5px, 0.5px) rotate(1.5deg);
-  }
-
-  10% {
-    transform: translate(1.5px, 2.5px) rotate(0.5deg);
-  }
-
-  12% {
-    transform: translate(-1.5px, 2.5px) rotate(1.5deg);
-  }
-
-  14% {
-    transform: translate(1.5px, 1.5px) rotate(-0.5deg);
-  }
-
-  16% {
-    transform: translate(2.5px, -0.5px) rotate(1.5deg);
-  }
-
-  18% {
-    transform: translate(1.5px, 0.5px) rotate(0.5deg);
-  }
-
-  20% {
-    transform: translate(1.5px, -1.5px) rotate(-0.5deg);
-  }
-
-  22% {
-    transform: translate(-1.5px, -1.5px) rotate(-0.5deg);
-  }
-
-  24% {
-    transform: translate(-0.5px, -1.5px) rotate(0.5deg);
-  }
-
-  26% {
-    transform: translate(-1.5px, 2.5px) rotate(-0.5deg);
-  }
-
-  28% {
-    transform: translate(2.5px, 1.5px) rotate(1.5deg);
-  }
-
-  30% {
-    transform: translate(0.5px, -0.5px) rotate(1.5deg);
-  }
-
-  32% {
-    transform: translate(1.5px, 2.5px) rotate(1.5deg);
-  }
-
-  34% {
-    transform: translate(-1.5px, -1.5px) rotate(-0.5deg);
-  }
-
-  36% {
-    transform: translate(-0.5px, 0.5px) rotate(-0.5deg);
-  }
-
-  38% {
-    transform: translate(1.5px, -1.5px) rotate(1.5deg);
-  }
-
-  40% {
-    transform: translate(-1.5px, 0.5px) rotate(1.5deg);
-  }
-
-  42% {
-    transform: translate(2.5px, -0.5px) rotate(1.5deg);
-  }
-
-  44% {
-    transform: translate(-1.5px, 2.5px) rotate(0.5deg);
-  }
-
-  46% {
-    transform: translate(-0.5px, 2.5px) rotate(-0.5deg);
-  }
-
-  48% {
-    transform: translate(1.5px, -1.5px) rotate(1.5deg);
-  }
-
-  50% {
-    transform: translate(1.5px, -0.5px) rotate(1.5deg);
-  }
-
-  52% {
-    transform: translate(0.5px, 0.5px) rotate(-0.5deg);
-  }
-
-  54% {
-    transform: translate(-1.5px, -1.5px) rotate(-0.5deg);
-  }
-
-  56% {
-    transform: translate(1.5px, -1.5px) rotate(1.5deg);
-  }
-
-  58% {
-    transform: translate(0.5px, 1.5px) rotate(1.5deg);
-  }
-
-  60% {
-    transform: translate(-0.5px, -0.5px) rotate(1.5deg);
-  }
-
-  62% {
-    transform: translate(-1.5px, 0.5px) rotate(1.5deg);
-  }
-
-  64% {
-    transform: translate(0.5px, -0.5px) rotate(1.5deg);
-  }
-
-  66% {
-    transform: translate(2.5px, 0.5px) rotate(1.5deg);
-  }
-
-  68% {
-    transform: translate(1.5px, -0.5px) rotate(1.5deg);
-  }
-
-  70% {
-    transform: translate(0.5px, 2.5px) rotate(1.5deg);
-  }
-
-  72% {
-    transform: translate(1.5px, -0.5px) rotate(0.5deg);
-  }
-
-  74% {
-    transform: translate(2.5px, -0.5px) rotate(0.5deg);
-  }
-
-  76% {
-    transform: translate(2.5px, -0.5px) rotate(1.5deg);
-  }
-
-  78% {
-    transform: translate(-1.5px, -1.5px) rotate(-0.5deg);
-  }
-
-  80% {
-    transform: translate(-1.5px, 0.5px) rotate(-0.5deg);
-  }
-
-  82% {
-    transform: translate(-1.5px, 2.5px) rotate(0.5deg);
-  }
-
-  84% {
-    transform: translate(-0.5px, 0.5px) rotate(1.5deg);
-  }
-
-  86% {
-    transform: translate(-1.5px, 1.5px) rotate(0.5deg);
-  }
-
-  88% {
-    transform: translate(-1.5px, -1.5px) rotate(1.5deg);
-  }
-
-  90% {
-    transform: translate(-1.5px, -1.5px) rotate(1.5deg);
-  }
-
-  92% {
-    transform: translate(2.5px, 1.5px) rotate(0.5deg);
-  }
-
-  94% {
-    transform: translate(2.5px, 1.5px) rotate(-0.5deg);
-  }
-
-  96% {
-    transform: translate(2.5px, -0.5px) rotate(0.5deg);
-  }
-
-  98% {
-    transform: translate(1.5px, 0.5px) rotate(-0.5deg);
-  }
-
-  0%,
-  to {
-    transform: translate(0) rotate(0);
-  }
 }
 
 /* 三连动画样式结束 */

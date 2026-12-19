@@ -8,7 +8,7 @@
       >
         <div class="sub-reply-avatar-wrap">
           <a
-            :href="`/user/${item.userId}`"
+            :href="$router.resolve(`/user/${item.userId}`).href"
             target="_blank"
             class="sub-user-name"
             ><VAvatar
@@ -19,7 +19,7 @@
         </div>
         <div class="sub-user-info">
           <a
-            :href="`/user/${item.userId}`"
+            :href="$router.resolve(`/user/${item.userId}`).href"
             target="_blank"
             class="sub-user-name"
             :title="item.nickname">{{ item.nickname }}</a
@@ -54,7 +54,7 @@
               >回复
               <a
                 class="jump-link"
-                :href="`/user/${item.toUserId}`"
+                :href="$router.resolve(`/user/${item.toUserId}`).href"
                 target="_blank"
                 >@{{ item.toNickname }}</a
               >

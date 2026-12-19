@@ -18,6 +18,7 @@ import '@/assets/css/site-theme.css'
 import '@/assets/css/workbench-motion.css'
 import '@/assets/css/media-theme.css'
 
+if (process.env.VUE_APP_PAGES === 'true') require('./pages/icons.css')
 const app = createApp(App)
 
 // 添加全局变量

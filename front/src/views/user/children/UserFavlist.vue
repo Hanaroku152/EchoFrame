@@ -7,13 +7,10 @@
         <div class="video-section">
           <div class="section-header">
             <h2 class="section-title">
-              <div class="title-text">
+              <span class="title-text">
                 {{ $route.params.userId === user.userId ? "我" : "他" }}收藏的视频
-              </div>
-              <div class="section-desc">
-                <span>·</span>
-                {{ coltVideoList.length }}
-              </div>
+              </span>
+              <span class="section-desc" v-if="!coltVideoLoading">{{ coltVideoList.length }}</span>
             </h2>
           </div>
           <div
@@ -82,7 +79,7 @@ export default {
 };
 </script>
 
-<style scoped lang="scss">
+<style scoped>
 /* 主内容区 */
 .main-content {
   margin-top: 30px;
@@ -97,30 +94,5 @@ export default {
 .video-section {
   padding-bottom: 24px;
   margin-bottom: 24px;
-  .section-header {
-    display: flex;
-    align-items: center;
-    margin-bottom: 15px;
-    .section-title {
-      display: flex;
-      align-items: center;
-      .title-text {
-        font-weight: bold;
-        font-size: 24px;
-        font-weight: 600;
-        color: var(--v_text1);
-      }
-      .section-desc {
-        font-size: 16px;
-        margin-left: 6px;
-        color: var(--v_text2);
-      }
-    }
-  }
-  .video-list {
-    display: grid;
-    grid-template-columns: repeat(5, 1fr);
-    gap: 20px;
-  }
 }
 </style>

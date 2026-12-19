@@ -20,7 +20,7 @@
 
     </div>
     <!-- 中间搜索框 -->
-    <div v-if="isShowSearchInput" class="center-search-container">
+    <div v-if="isShowSearchInput" class="center-search-container" @keydown.esc="dismissSearch">
       <div class="center-search__bar">
         <!-- 输入框 -->
         <div id="nav-searchform" ref="searchForm">
@@ -29,7 +29,7 @@
               class="nav-search-input"
               :class="isSearchPopShow ? 'nav-search-input-active' : ''"
               v-model="searchInput"
-              placeholder="搜索你感兴趣的视频"
+              :placeholder="compact ? '搜索' : '搜索你感兴趣的视频'"
               aria-label="搜索视频"
               @focus="searchPopShow()"
               @keyup.enter="goSearch"
@@ -44,7 +44,7 @@
             <el-icon size="16"><CircleCloseFilled /></el-icon>
           </div>
           <!-- 搜索按钮 -->
-          <button type="button" class="nav-search-btn" aria-label="搜索" @click="goSearch">
+          <button type="button" class="nav-search-btn" aria-label="搜索" @mousedown.prevent @click="onSearchClick">
             <i class="iconfont icon-sousuo"></i>
           </button>
         </div>
@@ -103,7 +103,7 @@
         @mouseleave="handleMouseLeave"
       >
         <a
-          :href="`/user/${user.userId}`"
+          :href="$router.resolve(`/user/${user.userId}`).href"
           target="_blank"
           class="header-avatar-wrap--container mini-avatar--small"
         >
@@ -117,7 +117,7 @@
             :class="isPopoverShow ? 'popShow' : 'popHide'"
             :style="{ display: popoverDisplay }"
           >
-            <a :href="`/user/${user.userId}`" target="_blank" class="nickname">
+            <a :href="$router.resolve(`/user/${user.userId}`).href" target="_blank" class="nickname">
               <span>{{ user.nickname }}</span>
             </a>
             <div class="vip-level-tag">
@@ -140,7 +140,7 @@
             </div>
             <div class="counts">
               <a
-                :href="`/user/${user.userId}/relation/follow`"
+                :href="$router.resolve(`/user/${user.userId}/relation/follow`).href"
                 target="_blank"
                 class="counts-item"
               >
@@ -148,7 +148,7 @@
                 <div class="count-text">关注</div>
               </a>
               <a
-                :href="`/user/${user.userId}/relation/fans`"
+                :href="$router.resolve(`/user/${user.userId}/relation/fans`).href"
                 target="_blank"
                 class="counts-item"
               >
@@ -156,7 +156,7 @@
                 <div class="count-text">粉丝</div>
               </a>
               <a
-                :href="`/user/${user.userId}/upload`"
+                :href="$router.resolve(`/user/${user.userId}/upload`).href"
                 target="_blank"
                 class="counts-item"
               >
@@ -185,13 +185,34 @@
               <el-icon><ArrowRightBold /></el-icon>
             </div> -->
             <div class="placeholder"></div>
-            <div class="single-item logout" @click="handleLogout">
+            <div v-if="!pages" class="single-item logout" @click="handleLogout">
               <i class="iconfont icon-logout"></i>
               <span>退出登录</span>
             </div>
           </div>
         </div>
       </div>
+      <div v-if="compact" ref="compactNav" class="compact-nav"
+        @keydown.esc="closeMenu" @focusout="onMenuFocusOut">
+        <button type="button" ref="menuTrigger" class="menu-trigger"
+          :aria-expanded="menuOpen" :aria-label="menuOpen ? '收起导航' : '展开导航'"
+          @click="menuOpen = !menuOpen">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 8h16"/><path d="M4 16h16"/>
+          </svg>
+        </button>
+        <nav v-if="menuOpen" class="compact-links" aria-label="站点导航" @click="closeMenu">
+          <router-link v-for="item in headerCategories" :key="item.categoryId"
+            :to="`/category/${item.categoryId}`">{{ item.categoryName }}</router-link>
+          <button type="button" @click="openNewPage(`/user/${user.userId}/upload`)">动态</button>
+          <button type="button" @click="openNewPage(`/user/${user.userId}/favlist`)">收藏</button>
+          <button type="button" @click="isLogin ? $router.push('/history') : updateDialogVisible(true)">历史</button>
+          <button type="button" @click="pages ? $router.push('/trace') : openNewPage('/platform/home')">{{ pages ? '运行追踪' : '创作中心' }}</button>
+          <button type="button" class="menu-upload" @click="pages ? $router.push('/agent') : openNewPage('/platform/upload')">{{ pages ? '个人助手' : '投稿' }}</button>
+          <button v-if="isLogin && !pages" type="button" @click="handleLogout">退出登录</button>
+        </nav>
+      </div>
+      <template v-else>
       <!-- 动态 -->
       <div class="v-popover-wrap">
         <VPopover pop-style="padding-top: 17px;">
@@ -210,7 +231,7 @@
                 <template v-if="submitVideoList.length > 0">
                   <!-- 视频卡片 -->
                   <a
-                    :href="`/video/${item.videoId}`"
+                    :href="$router.resolve(`/video/${item.videoId}`).href"
                     class="video-item"
                     v-for="item in submitVideoList.slice(0, 20)"
                     :key="item.videoId"
@@ -222,7 +243,7 @@
                 <el-empty v-else description="暂无数据" />
               </div>
               <div class="content-bottom">
-                <a :href="`/user/${user.userId}/upload`" target="_blank"
+                <a :href="$router.resolve(`/user/${user.userId}/upload`).href" target="_blank"
                   >查看全部</a
                 >
               </div>
@@ -258,7 +279,7 @@
                 <template v-if="coltVideoList.length > 0">
                   <!-- 视频卡片 -->
                   <a
-                    :href="`/video/${item.videoId}`"
+                    :href="$router.resolve(`/video/${item.videoId}`).href"
                     class="video-item"
                     v-for="item in coltVideoList.slice(0, 20)"
                     :key="item.videoId"
@@ -270,7 +291,7 @@
                 <el-empty v-else description="暂无数据" />
               </div>
               <div class="content-bottom">
-                <a :href="`/user/${user.userId}/favlist`" target="_blank"
+                <a :href="$router.resolve(`/user/${user.userId}/favlist`).href" target="_blank"
                   >查看全部</a
                 >
               </div>
@@ -284,23 +305,24 @@
       </div>
       <HistoryMenu />
       <!-- 创作中心 -->
-      <button type="button" class="creator-entry header-action" @click="openNewPage('/platform/home')"><el-icon><EditPen /></el-icon><span>创作中心</span></button>
+      <button type="button" class="creator-entry header-action" @click="pages ? $router.push('/trace') : openNewPage('/platform/home')"><el-icon><Connection v-if="pages" /><EditPen v-else /></el-icon><span>{{ pages ? '运行追踪' : '创作中心' }}</span></button>
       <!-- <div class="right-entry-item" @click="openNewPage('/platform')">
         <div class="right-entry--outside">
           <i class="iconfont icon-dengpao"></i>
-          <span>创作中心</span>
+          <span>{{ pages ? '运行追踪' : '创作中心' }}</span>
         </div>
       </div> -->
       <!-- 投稿 -->
       <button type="button"
         class="right-entry-item right-entry-item--upload"
-        @click="openNewPage('/platform/upload')"
+        @click="pages ? $router.push('/agent') : openNewPage('/platform/upload')"
       >
         <div class="upload-buttom">
-          <i class="iconfont icon-shangchuan"></i>
-          <span>投稿</span>
+          <i v-if="!pages" class="iconfont icon-shangchuan"></i>
+          <span>{{ pages ? '个人助手' : '投稿' }}</span>
         </div>
       </button>
+      </template>
     </div>
   </div>
 
@@ -345,6 +367,7 @@ export default {
   },
   data() {
     return {
+      pages: process.env.VUE_APP_PAGES === 'true',
       // 搜索框输入内容
       searchInput: "",
       // 头像气泡框的显隐
@@ -355,6 +378,8 @@ export default {
       coltVideoList: [],
       submitVideoList: [],
       headerAvatarFailed: false,
+      compact: false,
+      menuOpen: false,
     };
   },
   props: {
@@ -394,12 +419,33 @@ export default {
     },
   },
   methods: {
+    updateScreenWidth() {
+      this.compact = !this.hero && window.innerWidth < 960;
+      if (!this.compact) this.menuOpen = false;
+    },
+    closeMenu() {
+      this.menuOpen = false;
+      this.$refs.menuTrigger?.focus();
+    },
+    onMenuFocusOut(event) {
+      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
+        this.menuOpen = false;
+      }
+    },
     ...mapActions(useUserStore, ["logout", "updateDialogVisible"]),
     ...mapActions(useSearchStore, [
       "addHistory",
       "removeHistory",
       "removeAllHistories",
     ]),
+    onSearchClick() {
+      const input = this.$refs.searchForm.querySelector("input");
+      if (this.compact && window.innerWidth < 360 && document.activeElement !== input) {
+        input.focus();
+        return;
+      }
+      this.goSearch();
+    },
     // 前往搜索的回调
     goSearch() {
       this.searchPopHide();
@@ -465,7 +511,12 @@ export default {
     },
     // 显示搜索气泡框
     searchPopShow() {
+      this.menuOpen = false;
       this.isSearchPopShow = true;
+    },
+    dismissSearch(event) {
+      this.searchPopHide();
+      if (this.compact) event.target.blur();
     },
     // 隐藏搜索气泡框
     searchPopHide() {
@@ -473,13 +524,10 @@ export default {
     },
     // 点击搜索框和气泡框外的空白处关闭气泡
     handleOutsideClick(event) {
+      if (!this.$refs.compactNav?.contains(event.target)) this.menuOpen = false;
       const formElement = this.$refs.searchForm; // 输入框元素
       const popoverElement = this.$refs.searchPop; // 气泡框元素
-      if (!formElement || !popoverElement) return;
-      if (
-        !formElement.contains(event.target) &&
-        !popoverElement.contains(event.target)
-      ) {
+      if (!formElement?.contains(event.target) && !popoverElement?.contains(event.target)) {
         this.searchPopHide();
       }
     },
@@ -509,6 +557,7 @@ export default {
     },
   },
   mounted() {
+    this.updateScreenWidth();
     this.getColtVideoList();
     this.getSubmitVideoList();
     // 页面渲染后创建点击事件的监听器

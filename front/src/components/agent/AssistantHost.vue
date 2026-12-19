@@ -4,7 +4,7 @@
     <template v-if="!users.isLogin"><div class="assistant-login"><h2>你的个人助手</h2><p>{{ users.sessionExpired ? '登录状态已失效，请重新登录后继续。' : '登录后开始对话，历史记录仅对你可见。' }}</p><button @click="users.updateDialogVisible(true)">登录</button><button @click="assistant.open = false">收起</button></div></template>
     <template v-else>
       <p v-if="capabilityError" class="assistant-access-note" role="alert">{{ capabilityError }} <button @click="refreshCapabilities">重试</button></p>
-      <p v-else-if="pageVideo && !readable && !checking" class="assistant-access-note">当前视频不可供助手读取，可继续通用对话。</p>
+      <p v-else-if="!pages && pageVideo && !readable && !checking" class="assistant-access-note">当前视频不可供助手读取，可继续通用对话。</p>
       <AgentWorkspace v-if="mounted" :key="ownerKey" managed :embedded="!fullPage" :creator="creator" :context-pending="checking || !!capabilityError" :video-title="pageMetadata.title || ''" :playback-ms="pageMetadata.playbackMs" :video-id="readable ? pageVideo : ''" @close="assistant.open = false" @expand="router.push({ path: '/agent', query: pageVideo ? { videoId: pageVideo } : {} })" />
     </template>
   </section></Transition>
@@ -20,6 +20,7 @@ import { principalKey } from '@/lib/auth-session.mjs'
 import { watchAssistantIdentity } from '@/lib/assistant-session.mjs'
 import { getAssistantCapabilities } from '@/api/agent'
 import { watchAssistantCapabilities } from '@/lib/assistant-capabilities.mjs'
+const pages = process.env.VUE_APP_PAGES === 'true'
 const AgentWorkspace = defineAsyncComponent(() => import('@/views/agent/AgentWorkspace.vue'))
 function dismiss(event) { if (!event.isComposing && event.keyCode !== 229) assistant.open = false }
 const route = useRoute(), router = useRouter(), users = useUserStore(), assistant = useAssistantStore()

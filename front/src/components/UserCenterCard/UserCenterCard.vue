@@ -1,17 +1,13 @@
 <template>
-  <div class="user-card">
-    <a :href="`/user/${item.userId}`">
-      <VAvatar :img="item.avatar" :size="80" />
-    </a>
-
+  <a class="user-card" :href="$router.resolve(`/user/${item.userId}`).href">
+    <VAvatar :img="item.avatar" :size="80" />
     <div class="user-info">
-      <div class="user-name">{{ item.nickname }}</div>
-      <div class="user-desc">
-        {{ item.description ? item.description : "这个人很懒，什么也没写" }}
+      <div class="user-name" :title="item.nickname">{{ item.nickname }}</div>
+      <div class="user-desc" :title="item.description">
+        {{ item.description || "这个人很懒，什么也没写" }}
       </div>
-      <!-- <button class="follow-btn">已关注</button> -->
     </div>
-  </div>
+  </a>
 </template>
 
 <script>
@@ -29,64 +25,38 @@ export default {
 };
 </script>
 
-<style scoped lang="scss">
+<style scoped>
 .user-card {
-  background-color: white;
-  border-radius: 10px;
-  padding: 15px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
   display: flex;
   align-items: center;
-  .avatar {
-    width: 80px;
-    height: 80px;
-    margin-right: 15px;
-    flex-shrink: 0;
-    img {
-      width: 100%;
-      height: 100%;
-      border-radius: 50%;
-    }
-  }
-  .user-info {
-    flex-grow: 1;
-    display: flex;
-    flex-direction: column;
-    .user-name {
-      font-size: 18px;
-      font-weight: bold;
-      color: #333;
-    }
-
-    .user-desc {
-      font-size: 14px;
-      color: #666;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      margin-top: 6px;
-      margin-bottom: 8px;
-    }
-
-    .follow-btn {
-      cursor: pointer;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      width: 96px;
-      height: 35px;
-      border-radius: 6px;
-      font-size: 14px;
-      font-weight: 700;
-      color: var(--text_white);
-      background-color: var(--main-color);
-      transition: background-color 0.3s;
-    }
-
-    .follow-btn:hover {
-      border-color: #00a1d6;
-      color: #00a1d6;
-    }
-  }
+  gap: 16px;
+  min-width: 0;
+  padding: 15px;
+  background-color: transparent;
+  border-radius: 10px;
+  text-decoration: none;
+}
+.user-card:is(:hover,:focus-visible) {background-color:var(--workbench-raised);}
+.user-card .v-avatar {flex: none;}
+.user-info {min-width: 0;}
+.user-name, .user-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.user-name {
+  font: 500 17px/24px var(--home-title);
+  color: var(--text1);
+  transition: color 160ms;
+}
+.user-desc {
+  margin-top: 6px;
+  font-size: 14px;
+  color:var(--text2);
+}
+.user-card:is(:hover,:focus-visible) .user-name {color: var(--main-color);}
+@media (prefers-reduced-motion: no-preference) and (hover:hover) {
+  .user-card .v-avatar {transition: transform 220ms var(--workbench-ease);}
+  .user-card:hover .v-avatar {transform: scale(1.025);}
 }
 </style>

@@ -29,10 +29,10 @@ const windowSegments = computed(() => {
   const {used,capacity} = props.windowUsage
   if (used == null || capacity == null) return [{value:1,color:'var(--workbench-border)'}]
   const ratio = Math.min(1,Math.max(0,used/capacity))
-  const occupied = ratio === 0 ? 0 : ratio === 1 ? capacity : capacity*(0.58+0.25*ratio)
+  const occupied = ratio === 0 ? 0 : ratio === 1 ? capacity : capacity*ratio
   const visible = slots.value.filter(slot => Number.isFinite(slot.bytes) && slot.bytes > 0)
-  const weight = visible.reduce((sum,slot) => sum+Math.sqrt(slot.bytes),0)
-  const segments = weight > 0 ? visible.map(slot => ({label:slot.label,color:slot.color,value:(0.45/visible.length+0.55*Math.sqrt(slot.bytes)/weight)*occupied})) : [{label:'已用',value:occupied,color:'var(--trace-clay)'}]
+  const weight = visible.reduce((sum,slot) => sum+slot.bytes,0)
+  const segments = weight > 0 ? visible.map(slot => ({label:slot.label,color:slot.color,value:(slot.bytes/weight)*occupied})) : [{label:'已用',value:occupied,color:'var(--trace-clay)'}]
   return [...segments,{label:'剩余',value:Math.max(0,capacity-occupied),color:'var(--workbench-border)'}]
 })
 const bytes = value => value == null ? '未记录' : `${new Intl.NumberFormat('zh-CN').format(value)} B`
@@ -41,7 +41,7 @@ const bytes = value => value == null ? '未记录' : `${new Intl.NumberFormat('z
 <template>
   <section v-if="selection.visible || showEmpty" class="context-section" aria-label="上下文模块装配">
     <header><h3>上下文构成</h3></header>
-    <TraceDonut :segments="windowSegments" :value="windowUsage.unit === 'B' ? (windowUsage.used/1024).toFixed(1) : compact(windowUsage.used)" :unit="windowUsage.unit === 'B' ? 'KiB' : 'Token'" :caption="windowUsage.capacity == null ? '' : `/ ${windowUsage.unit === 'B' ? `${(windowUsage.capacity/1024).toFixed(0)} KiB` : compact(windowUsage.capacity)}`" :label="`上下文构成示意；已用 ${windowUsage.used == null ? '—' : windowUsage.used} ${windowUsage.unit || 'Token'}，上下文容量 ${windowUsage.capacity == null ? '—' : windowUsage.capacity} ${windowUsage.unit || 'Token'}`" />
+    <TraceDonut :segments="windowSegments" :value="windowUsage.used == null ? '—' : windowUsage.unit === 'B' ? (windowUsage.used/1024).toFixed(1) : compact(windowUsage.used)" :unit="windowUsage.unit === 'B' ? 'KiB' : 'Token'" :caption="windowUsage.capacity == null ? '' : `/ ${windowUsage.unit === 'B' ? `${(windowUsage.capacity/1024).toFixed(0)} KiB` : compact(windowUsage.capacity)}`" :label="`上下文构成示意；已用 ${windowUsage.used == null ? '—' : windowUsage.used} ${windowUsage.unit || 'Token'}，上下文容量 ${windowUsage.capacity == null ? '—' : windowUsage.capacity} ${windowUsage.unit || 'Token'}`" />
     <p class="window-label" :title="windowUsage.capacity == null ? '' : `${new Intl.NumberFormat('zh-CN').format(windowUsage.capacity)} ${windowUsage.unit || 'Token'}`">{{ windowUsage.unit === 'B' ? '已用 / 输入预算' : '已用 / 上下文窗口' }}</p>
     <dl class="context-slots">
       <div v-for="slot in slots" :key="slot.name">
@@ -54,12 +54,12 @@ const bytes = value => value == null ? '未记录' : `${new Intl.NumberFormat('z
 
 <style scoped>
 .context-section{display:flex;flex-direction:column;margin:0;padding:16px;border:1px solid var(--workbench-border);border-radius:9px;background:var(--trace-card,var(--workbench-raised));color:var(--workbench-ink);font-size:12px;min-width:0;}
-.window-label{text-align:center;color:var(--workbench-muted);font-size:11px;margin:-8px 0 16px;}
+.window-label{text-align:center;color:var(--workbench-muted);font-size:var(--trace-caption,12px);margin:-8px 0 16px;}
 .context-empty{margin:24px 0;color:var(--workbench-muted);font-size:12px;}
-.context-count{margin:6px 0 0;color:var(--workbench-muted);font-size:11px;}
-header{display:flex;align-items:center;justify-content:space-between;gap:8px;}h3{margin:0;font-size:13px;font-weight:600;}header>span{font-size:11px;color:var(--workbench-muted);white-space:nowrap;}
+.context-count{margin:6px 0 0;color:var(--workbench-muted);font-size:var(--trace-caption,12px);}
+header{display:flex;align-items:center;justify-content:space-between;gap:8px;}h3{margin:0;font-size:13px;font-weight:600;}header>span{font-size:var(--trace-caption,12px);color:var(--workbench-muted);white-space:nowrap;}
 .context-slots{display:flex;flex:1;flex-direction:column;margin:0;}.context-slots>div{display:flex;flex:1;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--workbench-border-subtle);}
-dt{min-width:0;overflow-wrap:anywhere;}.context-slots dt{display:flex;align-items:center;gap:6px;font-size:11px;}.context-slots i{width:7px;height:7px;border-radius:2px;flex-shrink:0;}
-dd{margin:0;font-size:11px;font-variant-numeric:tabular-nums;}.context-slots dd{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:2px 8px;white-space:nowrap;}.context-slots dd span{width:39px;text-align:right;color:var(--workbench-muted);}
-.context-protocol{margin-top:12px;font-size:11px;color:var(--workbench-muted);}summary{cursor:pointer;}summary:focus-visible{outline:2px solid var(--workbench-focus);outline-offset:3px;}.context-protocol dl{margin:8px 0 0;}.context-protocol dl>div{display:grid;grid-template-columns:64px minmax(0,1fr);gap:8px;padding:4px 0;}.context-protocol dd{overflow-wrap:anywhere;}
+dt{min-width:0;overflow-wrap:anywhere;}.context-slots dt{display:flex;align-items:center;gap:6px;font-size:var(--trace-caption,12px);}.context-slots i{width:7px;height:7px;border-radius:2px;flex-shrink:0;}
+dd{margin:0;font-size:var(--trace-caption,12px);font-variant-numeric:tabular-nums;}.context-slots dd{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:2px 8px;white-space:nowrap;}.context-slots dd span{width:39px;text-align:right;color:var(--workbench-muted);}
+.context-protocol{margin-top:12px;font-size:var(--trace-caption,12px);color:var(--workbench-muted);}summary{cursor:pointer;}summary:focus-visible{outline:2px solid var(--workbench-focus);outline-offset:3px;}.context-protocol dl{margin:8px 0 0;}.context-protocol dl>div{display:grid;grid-template-columns:64px minmax(0,1fr);gap:8px;padding:4px 0;}.context-protocol dd{overflow-wrap:anywhere;}
 </style>

@@ -6,6 +6,7 @@ import { useUserStore } from "@/store/user";
 // 利用axios.create方法创建一个axios实例，并设置请求基础路径，超时时间
 const request = axios.create({
     baseURL: "/api",
+    ...(process.env.VUE_APP_PAGES === 'true' ? { adapter: require('@/pages/site').demoAdapter } : {}),
 })
 
 

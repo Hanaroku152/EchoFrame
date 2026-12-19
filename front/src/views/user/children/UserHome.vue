@@ -7,11 +7,8 @@
         <div class="video-section">
           <div class="section-header">
             <h2 class="section-title">
-              <div class="title-text">{{ $route.params.userId === user.userId ? "我" : "他" }}点赞的视频</div>
-              <div class="section-desc">
-                <span>·</span>
-                {{ likeVideoList.length }}
-              </div>
+              <span class="title-text">{{ $route.params.userId === user.userId ? "我" : "他" }}点赞的视频</span>
+              <span class="section-desc" v-if="!likeVideoLoading">{{ likeVideoList.length }}</span>
             </h2>
           </div>
 
@@ -41,11 +38,8 @@
         <div class="video-section">
           <div class="section-header">
             <h2 class="section-title">
-              <div class="title-text">{{ $route.params.userId === user.userId ? "我" : "他" }}投币的视频</div>
-              <div class="section-desc">
-                <span>·</span>
-                {{ coinVideoList.length }}
-              </div>
+              <span class="title-text">{{ $route.params.userId === user.userId ? "我" : "他" }}投币的视频</span>
+              <span class="section-desc" v-if="!coinVideoLoading">{{ coinVideoList.length }}</span>
             </h2>
           </div>
 
@@ -74,11 +68,11 @@
 
       <!-- 右侧边栏 -->
       <div class="right-sidebar">
-        <div class="charge-section">
+        <div class="profile-details">
           <div class="user-info">
             <div class="header-section">个人资料</div>
             <div class="user-id">
-              <i>🆔</i>
+              <span class="id-label">UID</span>
               <span>{{ $route.params.userId }}</span>
             </div>
           </div>
@@ -155,59 +149,9 @@ export default {
   flex: 1;
 }
 .video-section {
-  padding-bottom: 24px;
-  border-bottom: 1px solid var(--line_regular);
+  padding-bottom: 14px;
+
   margin-bottom: 24px;
-}
-
-.section-header {
-  display: flex;
-  align-items: center;
-  margin-bottom: 15px;
-}
-
-.section-title {
-  display: flex;
-  align-items: center;
-}
-.section-title .title-text {
-  font-weight: bold;
-
-  font-size: 24px;
-  font-weight: 600;
-  color: var(--v_text1);
-}
-
-.section-title .section-desc {
-  font-size: 16px;
-  margin-left: 6px;
-  color: var(--v_text2);
-}
-
-.video-list {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 20px;
-}
-
-/* 操作按钮 */
-.btn {
-  padding: 8px 16px;
-  border-radius: 6px;
-  font-size: 14px;
-  cursor: pointer;
-  margin-left: 10px;
-  transition: all 0.3s;
-}
-
-.btn-outline {
-  background-color: transparent;
-  border: 0.8px solid #c9ccd0;
-}
-.action-buttons {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 10px;
 }
 
 /* 右侧边栏 */
@@ -216,20 +160,17 @@ export default {
   margin-left: 20px;
 }
 
-.charge-section {
-  background-color: #eee;
-  border-radius: 8px;
-  padding: 15px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+.profile-details {
+  padding-left: 18px;
+  font-variant-numeric: tabular-nums;
 }
 .header-section {
-  margin-bottom: 16px;
+  margin-bottom: 15px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   color: var(--v_text1);
-  font-size: 16px;
-  font-weight: 500;
+  font: 500 16px/30px var(--home-title);
 }
 
 .user-id {
@@ -239,7 +180,9 @@ export default {
   align-items: center;
 }
 
-.user-id i {
-  margin-right: 5px;
+.id-label {
+  margin-right: 8px;
+  font-size: 12px;
+  letter-spacing: .04em;
 }
 </style>

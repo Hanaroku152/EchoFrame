@@ -17,7 +17,7 @@
     <!-- 实体内容——视频卡片 -->
     <div class="video-card__wrap" v-if="!isLoading">
       <!-- 视频上半部分——视频封面、播放数、弹幕数、时长 -->
-      <a :href="`/video/${item.videoId}`" target="_blank" rel="noopener" :aria-label="item.title">
+      <a :href="$router.resolve(`/video/${item.videoId}`).href" target="_blank" rel="noopener" :aria-label="item.title">
         <div class="video-card__image">
           <span class="video-card__play" aria-hidden="true"><TraceIcon name="play" :size="22" /></span>
           <!-- 视频封面 -->
@@ -57,14 +57,14 @@
           <h3 class="video-card__info--tit">
             <a
               v-if="dataType === 'search'"
-              :href="`/video/${item.videoId}`"
+              :href="$router.resolve(`/video/${item.videoId}`).href"
               target="_blank"
               rel="noopener"
               :title="item.title"
               v-html="highlightKeyword(item.title)"
             >
             </a>
-            <a v-else :href="`/video/${item.videoId}`" target="_blank" rel="noopener" :title="item.title">
+            <a v-else :href="$router.resolve(`/video/${item.videoId}`).href" target="_blank" rel="noopener" :title="item.title">
               {{ item.title }}
             </a>
           </h3>
@@ -75,7 +75,7 @@
             </div>
             <a
               class="video-card__info--owner"
-              :href="`/user/${item.userId}`"
+              :href="$router.resolve(`/user/${item.userId}`).href"
               target="_blank"
               rel="noopener"
               :title="item.nickName"

@@ -13,7 +13,7 @@
       <div class="root-reply-container">
         <div class="root-reply-avatar-wrap">
           <a
-            :href="`/user/${item.userId}`"
+            :href="$router.resolve(`/user/${item.userId}`).href"
             target="_blank"
             class="sub-user-name"
             ><VAvatar
@@ -25,7 +25,7 @@
         <div class="content-wrap">
           <div class="user-info">
             <a
-              :href="`/user/${item.userId}`"
+              :href="$router.resolve(`/user/${item.userId}`).href"
               target="_blank"
               class="user-name"
               :title="item.nickname">{{ item.nickname }}</a
