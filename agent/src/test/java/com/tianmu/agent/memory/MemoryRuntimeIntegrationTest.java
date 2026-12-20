@@ -1,6 +1,11 @@
 package com.tianmu.agent.memory;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tianmu.agent.runtime.control.CallControl;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import com.tianmu.agent.core.*;
 import com.tianmu.agent.core.AgentTypes.*;
 import com.tianmu.agent.memory.PersonalMemory.*;
@@ -39,7 +44,37 @@ class MemoryRuntimeIntegrationTest {
     @Autowired DataSource source;
     @Autowired ObjectMapper json;
     @Autowired com.tianmu.agent.harness.trace.TraceDetails traceDetails;
-    @MockBean MemoryModelPort model;
+    @Autowired LocalModel model;
+
+    @TestConfiguration
+    static class ModelConfig {
+        @Bean @Primary LocalModel memoryTestModel(ObjectMapper json) { return new LocalModel(json); }
+    }
+
+    // The scheduler can read the model version while a test sets up its dispatch barrier.
+    static final class LocalModel implements MemoryModelPort {
+        private final ObjectMapper json;
+        private volatile java.util.function.Function<CallControl, JsonNode> dispatch;
+
+        LocalModel(ObjectMapper json) { this.json = json; }
+
+        @Override public String version() { return "fixture-memory-v1"; }
+
+        @Override public JsonNode evaluate(String instruction, Map<String, ?> payload, int maxTokens, CallControl control) {
+            var barrier = dispatch;
+            if (barrier != null) return barrier.apply(control);
+            var result = json.createObjectNode().put("complete", true).put("overflow", false);
+            result.set("processed_message_ids", json.valueToTree(payload.get("new_message_ids")));
+            var current = payload.get("new_message_id").toString();
+            var source = ((List<?>) payload.get("messages")).stream().map(MemoryConsolidation.Source.class::cast)
+                    .filter(item -> item.messageId().equals(current)).findFirst().orElseThrow();
+            result.putArray("candidates").addObject().put("kind", "PREFERENCE").put("attribute", "explanation_style")
+                    .put("qualifier", "").put("value", "examples_first").put("text", source.text()).put("topic", "")
+                    .putArray("support").addObject().put("message_id", current).put("quote", source.text());
+            return result;
+        }
+    }
+
     @MockBean com.tianmu.agent.runtime.RunService automaticRecovery;
     @MockBean com.tianmu.agent.query.VideoPagePort videoPages;
     AccessScope owner;
@@ -47,17 +82,12 @@ class MemoryRuntimeIntegrationTest {
     final List<RunState> created=new ArrayList<>();
     @BeforeEach void setup(){
         owner=new AccessScope("memory_"+UUID.randomUUID().toString().substring(0,12),"alice",Set.of(1001L));db=new JdbcTemplate(source);
-        when(model.version()).thenReturn("fixture-memory-v1");
         when(videoPages.page(eq(1001L),any())).thenReturn(new com.tianmu.agent.query.VideoPagePort.Page("1001","测试视频",1000));
-        when(model.evaluate(anyString(),anyMap(),anyInt(),any())).thenAnswer(inv->{
-            var payload=inv.<Map<String,Object>>getArgument(1);var result=json.createObjectNode().put("complete",true).put("overflow",false);result.set("processed_message_ids",json.valueToTree(payload.get("new_message_ids")));
-            var current=payload.get("new_message_id").toString();var s=((List<MemoryConsolidation.Source>)payload.get("messages")).stream().filter(x->x.messageId().equals(current)).findFirst().orElseThrow();
-            result.putArray("candidates").addObject().put("kind","PREFERENCE").put("attribute","explanation_style").put("qualifier","").put("value","examples_first").put("text",s.text()).put("topic","").putArray("support").addObject().put("message_id",current).put("quote",s.text());return result;
-        });
         ledger.auto(owner,store.settings(owner).version(),false);
     }
     RunState run(String query){var run=runs.create(query,owner,null,UUID.randomUUID().toString(),null).run();assertTrue(run.start());created.add(run);return run;}
     @AfterEach void cleanup(){
+        model.dispatch = null;
         for(var run:created)try{runs.deleteSession(run.sessionId,owner);}catch(AgentException e){if(!e.code().equals("SESSION_NOT_FOUND"))throw e;}
         runs.garbageCollect();
         for(String table:List.of("index","dream","candidate","fact","window","cursor","observation","job","run","keyword","dependency","revision","source","item","mutation","tombstone","topic","account"))db.update("DELETE FROM agent_memory_"+table+" WHERE tenant_id=? AND owner_user_id=?",owner.tenantId(),owner.userId());
@@ -171,7 +201,13 @@ class MemoryRuntimeIntegrationTest {
     @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(strings={"reset","pause","delete"})
     void revocationBetweenSourceReadAndDispatchPreventsTheProviderCall(String action)throws Exception{
         var reached=new CountDownLatch(1);var release=new CountDownLatch(1);var providerCalls=new java.util.concurrent.atomic.AtomicInteger();
-        doAnswer(inv->{reached.countDown();assertTrue(release.await(15,TimeUnit.SECONDS));inv.<com.tianmu.agent.runtime.control.CallControl>getArgument(3).beforeDispatch();providerCalls.incrementAndGet();var empty=json.createObjectNode();empty.putArray("items");return empty;}).when(model).evaluate(anyString(),anyMap(),anyInt(),any());
+        model.dispatch = control -> {
+            reached.countDown();
+            assertTrue(assertDoesNotThrow(() -> release.await(15, TimeUnit.SECONDS)));
+            control.beforeDispatch();
+            providerCalls.incrementAndGet();
+            return json.createObjectNode().set("items", json.createArrayNode());
+        };
         ledger.auto(owner,store.settings(owner).version(),true);var origin=run("我长期偏好结构清楚的技术讲解");origin.succeed(new Answer("收到",List.of()));runs.deliverOutbox();background.tick();
         assertTrue(reached.await(10,TimeUnit.SECONDS));
         try{switch(action){case "reset"->store.reset(owner,"before-send");case "pause"->store.settings(owner,store.settings(owner).version(),Mode.OFF);case "delete"->runs.deleteSession(origin.sessionId,owner);default->fail();}}finally{release.countDown();}
