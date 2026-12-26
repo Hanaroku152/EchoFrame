@@ -2,8 +2,14 @@
 !pom.xml
 !src/
 !src/**
+!contracts/
+!contracts/video-content/
+!contracts/video-content/grant-v1.json
 !deploy/
 !deploy/site/
+!deploy/site/business-schema.sql
+!deploy/site/migrations/
+!deploy/site/migrations/*.sql
 !deploy/site/business-entrypoint.sh
 **/application-local.yml
 **/application-secrets.yml

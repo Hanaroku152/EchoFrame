@@ -40,10 +40,22 @@ jobs:
         with:
           python-version: '3.12'
       - run: python scripts/test_publication.py
+      - run: python scripts/test_deployment.py
       - run: python scripts/check_agent_governance.py
       - run: python scripts/test_agent_governance.py
       - run: python scripts/check_publication.py
       - run: git diff --check
+
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        dockerfile: [Dockerfile, Dockerfile.business]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: docker build --build-arg MAVEN_IMAGE=maven:3.10.0-eclipse-temurin-17 -f deploy/${{ matrix.dockerfile }} .
 
   java:
     runs-on: ubuntu-latest

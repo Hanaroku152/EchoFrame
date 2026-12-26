@@ -9,6 +9,7 @@ ARG TEST_JVM_OPTIONS="-Xmx256m -XX:MaxMetaspaceSize=160m -XX:ActiveProcessorCoun
 COPY agent/pom.xml ./pom.xml
 COPY agent/src ./src
 COPY agent/eval ./eval
+COPY contracts/video-content/ /contracts/video-content/
 COPY deploy/HealthProbe.java /probe/HealthProbe.java
 RUN --mount=type=cache,target=/root/.m2 mvn -B -ntp "-DargLine=${TEST_JVM_OPTIONS}" package \
     && javac --release 17 -d /probe/classes /probe/HealthProbe.java
