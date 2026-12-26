@@ -57,7 +57,7 @@ test('authorization failure stops monitoring and preserves the actionable error'
   finally { monitor.stop(); }
 });
 
-test('text deltas retain completed remarks across rounds and monitor restarts without replay duplicates', async () => {
+test('text deltas belong only to the current round and cannot replace a verified answer', async () => {
   const turn = { runId: 'run', events: [] };
   const monitor = createRunMonitor({ notice: { value: '' }, applySnapshot: (t, s) => { t.snapshot = s; },
     getAgentRun: async () => ({ status: 'SUCCEEDED', answer: { text: 'verified' } }),
@@ -66,11 +66,11 @@ test('text deltas retain completed remarks across rounds and monitor restarts wi
       if(cursor>=7){send(2,'TEXT_START');send(3,'TEXT_DELTA',{text:'我先查询数据。'});send(4,'TEXT_END');send(6,'TEXT_DELTA',{text:'你'});send(7,'TEXT_DELTA',{text:'好'});return;}
       send(1, 'MODEL_SELECTED', { label: 'Pinned model' });
       send(2, 'TEXT_START');send(3, 'TEXT_DELTA', { text: '我先查询数据。' });send(4, 'TEXT_END');assert.equal(turn.streamingText, '');
-      assert.deepEqual(turn.streamingNotes, [{sequence:4,text:'我先查询数据。'}]);
+      assert.equal(turn.streamingNotes, undefined);
       send(5, 'TEXT_START');send(6, 'TEXT_DELTA', { text: '你' });send(6, 'TEXT_DELTA', { text: '你' });send(7, 'TEXT_DELTA', { text: '好' });
       assert.equal(turn.streamingText, '你好');
     } });
-  try { await monitor.start(turn); await monitor.start(turn); assert.equal(turn.streamingNotes.length,1); assert.equal(turn.streamingText,'你好'); assert.equal(turn.modelLabel, 'Pinned model'); assert.equal(turn.snapshot.answer.text, 'verified'); }
+  try { await monitor.start(turn); await monitor.start(turn); assert.equal(turn.streamingNotes,undefined); assert.equal(turn.streamingText,''); assert.equal(turn.modelLabel, 'Pinned model'); assert.equal(turn.snapshot.answer.text, 'verified'); }
   finally { monitor.stop(); }
 });
 
@@ -93,8 +93,9 @@ test('expired transport cursor can replay retained text without appending it twi
       const send=(sequence,type,data={})=>receive({type,payload:{sequence,data}});
       if(attempts++===0){send(1,'TEXT_START');send(2,'TEXT_DELTA',{text:'我先看一下。'});send(3,'TEXT_END');throw Object.assign(new Error('expired'),{code:'EVENT_CURSOR_EXPIRED'});}
       assert.equal(cursor,0);send(1,'TEXT_START');send(2,'TEXT_DELTA',{text:'我先看一下。'});send(3,'TEXT_END');send(4,'TEXT_START');send(5,'TEXT_DELTA',{text:'后续正文'});
+      assert.equal(turn.streamingText,'后续正文');
     }});
-  try{await monitor.start(turn);assert.equal(turn.streamingNotes.length,1);assert.equal(turn.streamingNotes[0].text,'我先看一下。');assert.equal(turn.streamingText,'后续正文');}
+  try{await monitor.start(turn);assert.equal(turn.streamingNotes,undefined);assert.equal(turn.streamingText,'');}
   finally{monitor.stop()}
 });
 

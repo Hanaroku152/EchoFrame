@@ -309,7 +309,9 @@ public class AgentRuntime {
             var intent = calls == null ? com.tianmu.agent.core.CallIntent.PROTECTED : taskPolicy.callIntent(context);
             Decision raw = harness.modelCall(run, context.finalizing(), intent, control -> {
                 var guarded=control.withDispatchBarrier(()->{control.dispatchBarrier().run();for(var authority:contextAuthorities)authority.verify(run);});
-                if(contextAuthorities.stream().anyMatch(authority->!authority.permitsStreaming(run)))guarded=guarded.withTextOutput(text->{});
+                if(run.pageContext()!=null || !taskPolicy.permitsStreaming(context)
+                        || contextAuthorities.stream().anyMatch(authority->!authority.permitsStreaming(run)))
+                    guarded=guarded.withTextOutput(text->{});
                 guarded.beforeDispatch();
                 return context.finalizing()?run.modelOr(model).finalizeWithoutTools(context,guarded):run.modelOr(model).decide(context,guarded);
             });

@@ -12,6 +12,11 @@ function start(turn) {
   const controller = new AbortController();
   monitor = controller;
   const signal = controller.signal;
+  const clearText = () => { turn.streamingText = ''; };
+  clearText();
+  signal.addEventListener('abort', clearText, { once: true });
+  let textClosed = terminal(turn.snapshot?.status);
+  let segmentEnded = false;
   let sequence = turn.eventSequence || 0;
   let handled = sequence;
   // Per-turn relative timings only. Replayed events and provisional segments are not final-answer latency.
@@ -35,20 +40,26 @@ function start(turn) {
       timing.candidate = { step: data.step, readableMs: elapsed(), replay: timing.reconnected };
       timing.firstReadableMs ??= timing.candidate.readableMs;
       afterPaint?.(turn, () => {
-        if (signal.aborted || current !== segment || !timing.candidate) return;
+        if (signal.aborted || textClosed || current !== segment || !timing.candidate) return;
         timing.candidate.visibleMs ??= elapsed();
       });
     }
   };
+  const matchAnswer = text => {
+    if (timing?.candidate && !timing.candidate.replay && typeof text === 'string' && text.trim()
+        && turn.streamingText?.trim() === text.trim())
+      timing.finalReadableMs = timing.candidate.readableMs;
+  };
   const refresh = async () => {
     const snapshot = await getAgentRun(turn.runId, signal);
-    if (!signal.aborted) {
+    if (!signal.aborted && !terminal(turn.snapshot?.status)) {
       notice.value = '';
-      applySnapshot(turn, snapshot);
-      if (timing && terminal(snapshot.status) && snapshot.status === 'SUCCEEDED' && snapshot.answer?.text
-          && timing.candidate && !timing.candidate.replay && turn.streamingText?.trim() === snapshot.answer.text.trim()) {
-        timing.finalReadableMs = timing.candidate.readableMs;
+      if (terminal(snapshot.status)) {
+        if (snapshot.status === 'SUCCEEDED') matchAnswer(snapshot.answer?.text);
+        textClosed = true;
+        clearText();
       }
+      applySnapshot(turn, snapshot);
     }
   };
   const fatal = (error) => error.status === 401 || error.status === 403 || error.status === 404;
@@ -85,10 +96,16 @@ function start(turn) {
           handled = seq;
           turn.eventSequence = seq;
           const data = payload.data || {};
-          // Completed model remarks remain visible when the next tool/model round starts.
-          if (event.type === 'TEXT_END' && turn.streamingText) {
-            turn.streamingNotes = [...(turn.streamingNotes || []), { sequence: seq, text: turn.streamingText }];
-            turn.streamingText = '';
+          if (event.type?.startsWith('TEXT_') && (textClosed || terminal(turn.snapshot?.status))) return;
+          if (event.type === 'TEXT_START' || event.type === 'TEXT_END') {
+            segmentEnded = event.type === 'TEXT_END';
+            clearText();
+          }
+          if (event.type === 'TEXT_DELTA' && segmentEnded) return;
+          if (['ANSWER', 'CLARIFICATION', 'ERROR', 'ABORT', 'DONE'].includes(event.type)) {
+            if (event.type === 'ANSWER') matchAnswer(data.text);
+            textClosed = true;
+            clearText();
           }
           if (event.type === 'TEXT_DELTA' && typeof data.text === 'string') turn.streamingText = (turn.streamingText || '') + data.text;
           observe(event.type, data);
@@ -117,6 +134,7 @@ function start(turn) {
         if (signal.aborted) return;
         if (terminal(turn.snapshot?.status)) {
           clearTimeout(pollTimer);
+          controller.abort();
           return;
         }
       } catch (error) {

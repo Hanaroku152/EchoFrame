@@ -107,8 +107,7 @@
                   >
                 </div>
                 <template v-if="!(turn.snapshot?.status === 'FAILED' && turn.snapshot?.task?.specification?.type === 'creator.draft')">
-                  <p v-for="note in turn.streamingNotes || []" :key="note.sequence" class="answer-text">{{ note.text }}</p>
-                  <AnswerContent v-if="turn.streamingText && !turn.snapshot?.answer && turn.snapshot?.status !== 'NEEDS_INPUT'" class="answer-text" :text="turn.streamingText" aria-live="polite" />
+                  <AnswerContent v-if="turn.streamingText && !turn.snapshot?.answer && !isTerminal(turn.snapshot?.status)" class="answer-text" :text="turn.streamingText" aria-live="polite" />
                 </template>
                 <MemoryUsage v-if="memoryEnabled && validRunId(turn.runId) && isTerminal(turn.snapshot?.status)" :run-id="turn.runId" />
 
@@ -556,6 +555,7 @@ async function loadReport(turn) {
   }
 }
 function applySnapshot(turn, snapshot) {
+  if (isTerminal(snapshot.status)) turn.streamingText = '';
   turn.waitClock = runWaitClock(snapshot, turn.waitClock);
   turn.snapshot = snapshot;
   turn.reportPath = answerReport(turn.runId, snapshot.answer?.text) || turn.reportPath;
@@ -693,7 +693,6 @@ async function pickVideo(turn, item) {
     target.events = [];
     target.streamTiming = undefined;
     target.streamingText = '';
-    target.streamingNotes = [];
     target.reportPath = '';
     target.reportHtml = '';
     target.reportScriptHash = '';

@@ -27,6 +27,8 @@ public interface TaskExecutionPolicy {
     default com.tianmu.agent.core.CallIntent callIntent(ModelContext context) {
         return com.tianmu.agent.core.CallIntent.PROTECTED;
     }
+    /** Provisional model text can reach durable events before completion checks. */
+    default boolean permitsStreaming(ModelContext context) { return false; }
     /** One trusted host proposal, subject to the same tool dispatch and live authorization. */
     default Optional<ToolCall> initialSkill(ModelContext context, Map<String,String> resources) {
         return Optional.empty();
