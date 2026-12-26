@@ -4,9 +4,12 @@ import com.orangecode.tianmu.common.ErrorCode;
 import com.orangecode.tianmu.exception.BusinessException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import cn.hutool.core.collection.ListUtil;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -328,8 +331,8 @@ public class CreatorWorkspace {
         }
         return new Page<>(List.copyOf(items), hasMore);
     }
-    @Transactional
-    public void deleteFeedback(long actor,String source,long item,Long requestedVideo) {
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public int deleteFeedback(long actor,String source,long item,Long requestedVideo) {
         String table=table(source), key=source.equals("COMMENT")?"comment_id":"bullet_id";
         var rows=db.queryForList("SELECT video_id FROM "+table+" WHERE "+key+"=?",item);
         if(rows.isEmpty()) throw missing();
@@ -347,27 +350,23 @@ public class CreatorWorkspace {
             String hash=DeletedBullets.fingerprint(video,sender,(String)original.get("content"),(String)original.get("color"),((Number)original.get("playback_time")).doubleValue());
             db.update("INSERT INTO deleted_bullet(bullet_id,video_id,user_id,payload_hash) VALUES(?,?,?,?)",item,video,sender,hash);
         }
-        Set<Long> ids=new LinkedHashSet<>();
-        var pending=new ArrayDeque<Long>(); pending.add(item);
-        while(!pending.isEmpty()) {
-            long id=pending.remove();
-            if(!ids.add(id)) continue;
-            if(ids.size()>10000) throw new BusinessException(ErrorCode.OPERATION_ERROR,"回复数量过多，请联系管理员处理");
-            if(source.equals("COMMENT")) pending.addAll(db.queryForList("SELECT comment_id FROM comment WHERE video_id=? AND parent_comment_id=? FOR UPDATE",Long.class,video,id));
+        boolean comment = source.equals("COMMENT");
+        var ids = comment ? CommentThreads.ids(db, video, List.of(item), true) : List.of(item);
+        var sql = new NamedParameterJdbcTemplate(db);
+        for (var batch : ListUtil.partition(ids, CommentThreads.BATCH_SIZE)) {
+            if (comment) watchInbox.commentsDeleted(video, batch);
+            var params = Map.of("source", source, "ids", batch, "video", video);
+            sql.update("DELETE FROM feedback_reaction WHERE source=:source AND item_id IN (:ids)", params);
+            sql.update("DELETE FROM "+table+" WHERE video_id=:video AND "+key+" IN (:ids)", params);
         }
-        for(long id:ids) {
-            if (source.equals("COMMENT")) watchInbox.commentDeleted(video, id);
-            db.update("DELETE FROM feedback_reaction WHERE source=? AND item_id=?",source,id);
-            db.update("DELETE FROM "+table+" WHERE "+key+"=? AND video_id=?",id,video);
-        }
-        String count=source.equals("COMMENT")?"comment_count":"bullet_count";
-        var remaining = new java.util.concurrent.atomic.AtomicLong();
-        db.query("SELECT "+key+" FROM "+table+" WHERE video_id=? FOR UPDATE",
-                (org.springframework.jdbc.core.RowCallbackHandler) row -> remaining.incrementAndGet(), video);
-        if(db.update("UPDATE video_stats SET "+count+"=?"+(source.equals("DANMAKU")?",bullet_revision=bullet_revision+1":"")+" WHERE video_id=?",remaining.get(),video)!=1)
+        String count=comment?"comment_count":"bullet_count";
+        // Writers hold the same video lock. READ_COMMITTED includes replies committed while we waited.
+        long remaining = db.queryForObject("SELECT COUNT(*) FROM "+table+" WHERE video_id=?", Long.class, video);
+        if(db.update("UPDATE video_stats SET "+count+"=?"+(source.equals("DANMAKU")?",bullet_revision=bullet_revision+1":"")+" WHERE video_id=?",remaining,video)!=1)
             throw new BusinessException(ErrorCode.SYSTEM_ERROR);
         db.update("UPDATE video SET update_time=GREATEST(?,TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",storageNow(),video);
         invalidate(video);
+        return ids.size();
     }
     private static Object[] concatArgs(List<Long> ids, long actor) {
         Object[] args = new Object[ids.size() + 1];

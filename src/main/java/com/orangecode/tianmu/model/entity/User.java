@@ -3,6 +3,7 @@ package com.orangecode.tianmu.model.entity;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.Data;
 
 import java.io.Serializable;
@@ -20,16 +21,19 @@ public class User implements Serializable {
     /**
      * 手机号
      */
+    @JsonIgnore
     private String phone;
 
     /**
      * 邮箱
      */
+    @JsonIgnore
     private String email;
 
     /**
      * 密码
      */
+    @JsonIgnore
     private String password;
 
     /**

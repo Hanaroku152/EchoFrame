@@ -29,14 +29,17 @@ public class UserController {
     @Autowired
     private UserService userService;
 
-    /**
-     * 功能：查询所有用户
-     * 输入：无
-     * 输出：用户列表
-     */
+    public record PublicUser(Long userId, String nickname, String avatar, Integer gender,
+                             String description, java.util.Date createTime) {
+        static PublicUser from(User user) {
+            return new PublicUser(user.getUserId(), user.getNickname(), user.getAvatar(),
+                    user.getGender(), user.getDescription(), user.getCreateTime());
+        }
+    }
+
     @GetMapping
-    public List<User> listAllUsers() {
-        return userService.list();
+    public List<PublicUser> listAllUsers() {
+        return userService.list().stream().map(PublicUser::from).toList();
     }
 
     /**
@@ -45,8 +48,9 @@ public class UserController {
      * 输出：用户详情
      */
     @GetMapping("/{userId}")
-    public User getUserById(@PathVariable Long userId) {
-        return userService.getById(userId);
+    public PublicUser getUserById(@PathVariable Long userId) {
+        User user = userService.getById(userId);
+        return user == null ? null : PublicUser.from(user);
     }
 
     /**

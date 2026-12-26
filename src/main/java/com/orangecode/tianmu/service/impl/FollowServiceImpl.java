@@ -8,7 +8,10 @@ import java.util.stream.Collectors;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.orangecode.tianmu.application.CurrentUser;
 import com.orangecode.tianmu.common.ErrorCode;
+import com.orangecode.tianmu.exception.BusinessException;
+import org.springframework.dao.DuplicateKeyException;
 import com.orangecode.tianmu.constants.SnowflakeConstant;
 import com.orangecode.tianmu.exception.ThrowUtils;
 import com.orangecode.tianmu.mapper.FollowMapper;
@@ -18,7 +21,6 @@ import com.orangecode.tianmu.model.entity.User;
 import com.orangecode.tianmu.model.entity.UserStats;
 import com.orangecode.tianmu.model.vo.user.UserListResponse;
 import com.orangecode.tianmu.service.FollowService;
-import com.orangecode.tianmu.service.UserService;
 import com.orangecode.tianmu.service.UserStatsService;
 
 import cn.hutool.core.lang.Snowflake;
@@ -43,33 +45,43 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow>
     @Resource
     private UserStatsService userStatsService;
 
+    @Resource
+    private CurrentUser currentUser;
+
+    private void lockParticipants(long userId, Long creatorId) {
+        // 互相关注时统一加锁顺序，避免双方更新统计时互相等待。
+        var query = new QueryWrapper<User>().select("user_id").in("user_id", userId, creatorId)
+                .orderByAsc("user_id").last("FOR UPDATE");
+        ThrowUtils.throwIf(userReads.selectList(query).size() != 2, ErrorCode.USER_NOT_EXISTS);
+    }
+
 
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean follow(FollowRequest followRequest) {
+        long userId = currentUser.requireMatchingUser(followRequest.getUserId());
 
-        // 查询用户是否存在
-        QueryWrapper<User> queryWrapper = new QueryWrapper<>();
-        queryWrapper.in("user_id", followRequest.getUserId(), followRequest.getCreatorId());
-        List<User> users = userReads.selectList(queryWrapper);
-        ThrowUtils.throwIf(users.size() != 2, ErrorCode.USER_NOT_EXISTS);
+        lockParticipants(userId, followRequest.getCreatorId());
 
         // 关注
         Follow follow = new Follow();
-        follow.setUserId(followRequest.getUserId());
+        follow.setUserId(userId);
         follow.setCreatorId(followRequest.getCreatorId());
         Snowflake snowflake = IdUtil.getSnowflake(SnowflakeConstant.WORKER_ID, SnowflakeConstant.DATA_CENTER_ID);
         follow.setFollowId(snowflake.nextId());
-        boolean saved = this.save(follow);
-        ThrowUtils.throwIf(!saved, ErrorCode.SYSTEM_ERROR, "关注失败");
+        try {
+            ThrowUtils.throwIf(!save(follow), ErrorCode.SYSTEM_ERROR, "关注失败");
+        } catch (DuplicateKeyException duplicate) {
+            throw new BusinessException(ErrorCode.OPERATION_ERROR, "已经关注该用户");
+        }
 
         // 更新粉丝统计
         boolean updatedFollowers = userStatsService.lambdaUpdate().setSql("followers = followers + 1").eq(UserStats::getUserId, followRequest.getCreatorId()).update();
         ThrowUtils.throwIf(!updatedFollowers, ErrorCode.SYSTEM_ERROR, "更新博主粉丝统计失败");
 
         // 更新关注统计
-        boolean updatedFollowing = userStatsService.lambdaUpdate().setSql("following = following + 1").eq(UserStats::getUserId, followRequest.getUserId()).update();
+        boolean updatedFollowing = userStatsService.lambdaUpdate().setSql("following = following + 1").eq(UserStats::getUserId, userId).update();
         ThrowUtils.throwIf(!updatedFollowing, ErrorCode.SYSTEM_ERROR, "更新用户关注统计失败");
 
         return true;
@@ -86,26 +98,26 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow>
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean chanelFollow(FollowRequest followRequest) {
+        long userId = currentUser.requireMatchingUser(followRequest.getUserId());
 
-        // 查询用户是否存在
-        QueryWrapper<User> queryWrapper = new QueryWrapper<>();
-        queryWrapper.in("user_id", followRequest.getUserId(), followRequest.getCreatorId());
-        List<User> users = userReads.selectList(queryWrapper);
-        ThrowUtils.throwIf(users.size() != 2, ErrorCode.USER_NOT_EXISTS);
+        lockParticipants(userId, followRequest.getCreatorId());
 
         QueryWrapper<Follow> queryFollowWrapper = new QueryWrapper<>();
-        queryFollowWrapper.eq("user_id", followRequest.getUserId()).eq("creator_id", followRequest.getCreatorId());
+        queryFollowWrapper.eq("user_id", userId).eq("creator_id", followRequest.getCreatorId());
+        ThrowUtils.throwIf(!remove(queryFollowWrapper), ErrorCode.OPERATION_ERROR, "未关注该用户");
 
         // 更新粉丝统计
-        boolean updatedFollowers = userStatsService.lambdaUpdate().setSql("followers = followers - 1").eq(UserStats::getUserId, followRequest.getCreatorId()).update();
+        boolean updatedFollowers = userStatsService.lambdaUpdate().setSql("followers = followers - 1")
+                .eq(UserStats::getUserId, followRequest.getCreatorId()).gt(UserStats::getFollowers, 0).update();
         ThrowUtils.throwIf(!updatedFollowers, ErrorCode.SYSTEM_ERROR, "更新博主粉丝统计失败");
 
         // 更新关注统计
-        boolean updatedFollowing = userStatsService.lambdaUpdate().setSql("following = following - 1").eq(UserStats::getUserId, followRequest.getUserId()).update();
+        boolean updatedFollowing = userStatsService.lambdaUpdate().setSql("following = following - 1")
+                .eq(UserStats::getUserId, userId).gt(UserStats::getFollowing, 0).update();
         ThrowUtils.throwIf(!updatedFollowing, ErrorCode.SYSTEM_ERROR, "更新用户关注统计失败");
 
 
-        return this.remove(queryFollowWrapper);
+        return true;
     }
 
 
@@ -127,10 +139,12 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow>
         List<UserListResponse> userListResponses = new ArrayList<>();
         for (Follow follow : followList) {
             UserListResponse userListResponse = new UserListResponse();
+            User user = userMap.get(follow.getCreatorId());
+            if (user == null) continue;
             userListResponse.setUserId(follow.getCreatorId());
-            userListResponse.setAvatar(userMap.get(follow.getCreatorId()).getAvatar());
-            userListResponse.setNickname(userMap.get(follow.getCreatorId()).getNickname());
-            userListResponse.setDescription(userMap.get(follow.getCreatorId()).getDescription());
+            userListResponse.setAvatar(user.getAvatar());
+            userListResponse.setNickname(user.getNickname());
+            userListResponse.setDescription(user.getDescription());
             userListResponses.add(userListResponse);
         }
         return userListResponses;
@@ -155,10 +169,12 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow>
         List<UserListResponse> userListResponses = new ArrayList<>();
         for (Follow follow : followList) {
             UserListResponse userListResponse = new UserListResponse();
+            User user = userMap.get(follow.getUserId());
+            if (user == null) continue;
             userListResponse.setUserId(follow.getUserId());
-            userListResponse.setAvatar(userMap.get(follow.getUserId()).getAvatar());
-            userListResponse.setNickname(userMap.get(follow.getUserId()).getNickname());
-            userListResponse.setDescription(userMap.get(follow.getUserId()).getDescription());
+            userListResponse.setAvatar(user.getAvatar());
+            userListResponse.setNickname(user.getNickname());
+            userListResponse.setDescription(user.getDescription());
             userListResponses.add(userListResponse);
         }
         return userListResponses;

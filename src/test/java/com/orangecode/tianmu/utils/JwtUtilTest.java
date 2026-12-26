@@ -23,6 +23,8 @@ class JwtUtilTest {
     @Test void externallyConfiguredKeySignsAndVerifiesExistingSubjectFormat() {
         privateKey(); String token = JwtUtil.generate("881");
         assertEquals("881", JwtUtil.parse(token).getSubject());
+        assertNotNull(JwtUtil.parse(token).getId());
+        assertNotEquals(token, JwtUtil.generate("881"));
     }
 
     @Test void changingKeyInvalidatesOldLoginTokens() {

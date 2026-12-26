@@ -30,6 +30,12 @@ CREATE TABLE IF NOT EXISTS `coin` (
   `create_time` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+CREATE TABLE IF NOT EXISTS cover_cleanup (
+  object_name VARCHAR(255) PRIMARY KEY,
+  retry_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_cover_cleanup_retry (retry_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
 CREATE TABLE IF NOT EXISTS `comment` (
   `comment_id` BIGINT PRIMARY KEY,
   `video_id` BIGINT NOT NULL DEFAULT 0,
@@ -37,7 +43,20 @@ CREATE TABLE IF NOT EXISTS `comment` (
   `parent_comment_id` BIGINT NOT NULL DEFAULT 0,
   `content` VARCHAR(4096) NOT NULL DEFAULT '',
   `create_time` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  INDEX idx_comment_video_parent_user (`video_id`, `parent_comment_id`, `user_id`)
+  `root_comment_id` BIGINT NOT NULL DEFAULT 0,
+  INDEX idx_comment_video_parent_user (`video_id`, `parent_comment_id`, `user_id`),
+  INDEX idx_comment_root (video_id, root_comment_id, create_time, comment_id),
+  INDEX idx_comment_thread (video_id, parent_comment_id, create_time, comment_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS feedback_reaction (
+  source VARCHAR(16) NOT NULL,
+  item_id BIGINT NOT NULL,
+  actor_id BIGINT NOT NULL,
+  created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (source,item_id,actor_id),
+  INDEX idx_feedback_reaction_actor(actor_id,source,item_id),
+  CONSTRAINT chk_feedback_reaction_source CHECK (source IN ('COMMENT','DANMAKU'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE IF NOT EXISTS `favorite` (
@@ -61,6 +80,7 @@ CREATE TABLE IF NOT EXISTS `follow` (
   `follow_id` BIGINT PRIMARY KEY,
   `user_id` BIGINT NOT NULL DEFAULT 0,
   `creator_id` BIGINT NOT NULL DEFAULT 0,
+  UNIQUE KEY uq_follow_user_creator (user_id,creator_id),
   `create_time` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
@@ -85,7 +105,9 @@ CREATE TABLE IF NOT EXISTS `user` (
   `role` VARCHAR(32) NOT NULL DEFAULT 'user',
   `create_time` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `update_time` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  `is_delete` INT NOT NULL DEFAULT 0
+  `is_delete` INT NOT NULL DEFAULT 0,
+  active_email VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN is_delete=0 THEN NULLIF(email,'') END),
+  UNIQUE KEY uq_user_active_email (active_email)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE IF NOT EXISTS `user_stats` (
@@ -133,6 +155,14 @@ CREATE TABLE IF NOT EXISTS `video_stats` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- Apply before the new backend/frontend. Existing published media is unchanged.
+CREATE TABLE IF NOT EXISTS video_submission (
+  user_id BIGINT NOT NULL,
+  submission_key VARCHAR(64) NOT NULL,
+  request_hash CHAR(64) NOT NULL,
+  video_id BIGINT NOT NULL,
+  PRIMARY KEY (user_id, submission_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
 CREATE TABLE IF NOT EXISTS upload_session (
     upload_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
     owner_id BIGINT NOT NULL,

@@ -29,5 +29,10 @@ public class CommentResponse {
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ssXXX", timezone = "Asia/Shanghai")
     private Date createTime;
 
+    // The display timestamp omits milliseconds, which are part of the sort order.
+    public Long getCursorTime() {
+        return createTime == null ? null : createTime.getTime();
+    }
+
 
 }

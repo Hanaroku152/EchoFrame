@@ -38,6 +38,8 @@ public class Comment implements Serializable {
      */
     private Long parentCommentId;
 
+    private Long rootCommentId;
+
     /**
      * 评论内容
      */

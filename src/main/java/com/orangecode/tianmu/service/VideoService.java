@@ -37,6 +37,8 @@ public interface VideoService extends IService<Video> {
      */
     VideoResponse videoDetail(VideoActionRequest videoActionRequest);
 
+    TripleActionResponse interactions(long videoId);
+
     /**
      * 功能：查询用户投稿的视频列表
      * 输入：userId 用户ID

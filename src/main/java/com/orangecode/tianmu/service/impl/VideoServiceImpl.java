@@ -2,13 +2,13 @@ package com.orangecode.tianmu.service.impl;
 
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.orangecode.tianmu.common.ErrorCode;
 import com.orangecode.tianmu.application.CurrentUser;
+import com.orangecode.tianmu.application.VideoLookup;
 import com.orangecode.tianmu.constants.SnowflakeConstant;
 import com.orangecode.tianmu.constants.VideoConstant;
 import com.orangecode.tianmu.exception.BusinessException;
@@ -25,12 +25,16 @@ import com.orangecode.tianmu.utils.MinioUtil;
 
 import cn.hutool.core.lang.Snowflake;
 import cn.hutool.core.util.IdUtil;
+import cn.hutool.crypto.digest.DigestUtil;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.Resource;
-import org.apache.commons.lang3.StringUtils;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 
@@ -52,6 +56,9 @@ public class VideoServiceImpl extends ServiceImpl<VideoMapper, Video>
 
     @Resource
     private CurrentUser currentUser;
+
+    @Resource
+    private VideoLookup videoLookup;
 
     @Resource
     private com.orangecode.tianmu.application.UploadSessions uploads;
@@ -89,60 +96,81 @@ public class VideoServiceImpl extends ServiceImpl<VideoMapper, Video>
     @Resource
     private FollowService followService;
 
+    @Resource
+    private ObjectMapper json;
+
+    private static boolean fits(String text, int limit) {
+        return text != null && text.codePointCount(0, text.length()) <= limit;
+    }
+
+    private void validateTags(String tags) {
+        ThrowUtils.throwIf(!fits(tags, 2048) || tags.isBlank(), ErrorCode.PARAMS_ERROR);
+        try {
+            var array = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(tags);
+            ThrowUtils.throwIf(array == null || !array.isArray(), ErrorCode.PARAMS_ERROR);
+            for (var tag : array) {
+                ThrowUtils.throwIf(!tag.isTextual() || tag.textValue().isBlank(), ErrorCode.PARAMS_ERROR);
+            }
+        } catch (JsonProcessingException invalid) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "标签必须是字符串数组");
+        }
+    }
+
     @Override
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public boolean submit(VideoSubmitRequest videoSubmitRequest) throws Exception {
-        long owner = currentUser.requireMatchingUser(videoSubmitRequest.getUserId());
-        uploads.requireCompleted(owner, videoSubmitRequest.getFileUrl());
-        // 判断文件大小
-        long size = videoSubmitRequest.getFile().getSize();
-        ThrowUtils.throwIf(size > 1024 * 1024 * 1, ErrorCode.FILE_SIZE_ERROR);
-        String coverUrl = minioUtil.updateCover(videoSubmitRequest.getFile());
-
-        // 判断文件是否存在
-        String fileUrl = videoSubmitRequest.getFileUrl();
-        ThrowUtils.throwIf(fileUrl == null || fileUrl.isEmpty() || !fileService.lambdaQuery().eq(File::getFileUrl, videoSubmitRequest.getFileUrl()).exists(), ErrorCode.PARAMS_ERROR);
-
-        // 判断用户是否存在
+        ThrowUtils.throwIf(videoSubmitRequest == null, ErrorCode.PARAMS_ERROR);
         Long userId = videoSubmitRequest.getUserId();
-        ThrowUtils.throwIf(userId == null || !userService.lambdaQuery().eq(User::getUserId, videoSubmitRequest.getUserId()).exists(), ErrorCode.PARAMS_ERROR);
-
-
-        // 判断视频标题是否存在
+        long owner = currentUser.requireMatchingUser(userId);
+        ThrowUtils.throwIf(userId == null, ErrorCode.PARAMS_ERROR);
+        var cover = videoSubmitRequest.getFile();
+        ThrowUtils.throwIf(cover == null || cover.isEmpty() || cover.getOriginalFilename() == null
+                || cover.getOriginalFilename().isBlank(), ErrorCode.PARAMS_ERROR);
+        ThrowUtils.throwIf(cover.getSize() > 1024 * 1024, ErrorCode.FILE_SIZE_ERROR);
+        String fileUrl = videoSubmitRequest.getFileUrl();
         String title = videoSubmitRequest.getTitle();
-        ThrowUtils.throwIf(title == null || title.isEmpty() || StringUtils.isEmpty(title), ErrorCode.PARAMS_ERROR);
-
-        // 判断视频类型是否存在
+        String description = videoSubmitRequest.getDescription();
         Integer type = videoSubmitRequest.getType();
-        ThrowUtils.throwIf(type == null || (!type.equals(1) && !type.equals(2)), ErrorCode.PARAMS_ERROR);
-
-
-        // 判断视频时长是否存在
         Double duration = videoSubmitRequest.getDuration();
-        ThrowUtils.throwIf(duration == null, ErrorCode.PARAMS_ERROR);
-
-        // 判断视频分类是否存在
         Integer categoryId = videoSubmitRequest.getCategoryId();
+        String tags = videoSubmitRequest.getTags();
+        ThrowUtils.throwIf(!fits(fileUrl, 2048) || fileUrl.isBlank(), ErrorCode.PARAMS_ERROR);
+        ThrowUtils.throwIf(!fits(title, 255) || title.isBlank(), ErrorCode.PARAMS_ERROR);
+        ThrowUtils.throwIf(!fits(description, 4096), ErrorCode.PARAMS_ERROR);
+        ThrowUtils.throwIf(type == null || (type != 1 && type != 2), ErrorCode.PARAMS_ERROR);
+        ThrowUtils.throwIf(duration == null || !Double.isFinite(duration) || duration <= 0, ErrorCode.PARAMS_ERROR);
+        validateTags(tags);
+
+        uploads.requireCompleted(owner, fileUrl);
+        ThrowUtils.throwIf(!fileService.lambdaQuery().eq(File::getFileUrl, fileUrl).exists(), ErrorCode.PARAMS_ERROR);
+        ThrowUtils.throwIf(!userService.lambdaQuery().eq(User::getUserId, userId).exists(), ErrorCode.PARAMS_ERROR);
         ThrowUtils.throwIf(categoryId == null || !categoryService.lambdaQuery().eq(Category::getCategoryId, categoryId).exists(), ErrorCode.PARAMS_ERROR);
 
+        String hash = DigestUtil.sha256Hex(json.writeValueAsBytes(Arrays.asList(fileUrl, title, type, duration,
+                categoryId, tags, description, DigestUtil.sha256Hex(cover.getBytes()))));
+        // Older clients have no submission ID. Only collapse identical requests from the same owner.
+        String key = videoSubmitRequest.getSubmissionId() == null ? hash : videoSubmitRequest.getSubmissionId().toString();
+        long videoId = IdUtil.getSnowflake(SnowflakeConstant.WORKER_ID, SnowflakeConstant.DATA_CENTER_ID).nextId();
+        try {
+            videoMapper.claimSubmission(owner, key, hash, videoId);
+        } catch (DuplicateKeyException duplicate) {
+            ThrowUtils.throwIf(!hash.equals(videoMapper.submissionHash(owner, key)), ErrorCode.OPERATION_ERROR,
+                    "投稿标识已用于其他内容，请重新发起投稿");
+            return true;
+        }
 
-        // 判断视频标签是否存在
-        String tags = videoSubmitRequest.getTags();
-        ThrowUtils.throwIf(tags == null || tags.isEmpty(), ErrorCode.PARAMS_ERROR);
-
-        // 判断视频是否已经存在
-        Snowflake snowflake = IdUtil.getSnowflake(SnowflakeConstant.WORKER_ID, SnowflakeConstant.DATA_CENTER_ID);
+        String coverUrl = minioUtil.updateCover(cover);
         Video video = new Video();
         video.setUserId(userId);
         video.setTitle(title);
-        video.setDescription(videoSubmitRequest.getDescription());
+        video.setDescription(description);
         video.setType(type);
         video.setDuration(duration);
         video.setCategoryId(categoryId);
         video.setCoverUrl(coverUrl);
         video.setFileUrl(fileUrl);
         video.setTags(tags);
-        video.setVideoId(snowflake.nextId());
+        video.setVideoId(videoId);
         // Match CommentServiceImpl: write wall-clock timestamps via JDBC storage zone instead of DB CURRENT_TIMESTAMP (UTC).
         Date now = new Date();
         video.setCreateTime(now);
@@ -205,47 +233,37 @@ public class VideoServiceImpl extends ServiceImpl<VideoMapper, Video>
         ThrowUtils.throwIf(!BitMapBloomUtil.contains(videoActionRequest.getVideoId().toString()), ErrorCode.VIDEO_NOT_FOUND_ERROR);
 
         // 获取视频详情
-        QueryWrapper<Video> videoQueryWrapper = new QueryWrapper<>();
-        videoQueryWrapper.eq("video_id", videoActionRequest.getVideoId());
-        Video video = this.getOne(videoQueryWrapper);
-        ThrowUtils.throwIf(video == null || !Objects.equals(video.getIsDelete(), 0) || !Objects.equals(video.getStatus(), 2), ErrorCode.VIDEO_NOT_FOUND_ERROR);
+        var video = videoMapper.detailSource(videoActionRequest.getVideoId());
+        ThrowUtils.throwIf(video == null, ErrorCode.VIDEO_NOT_FOUND_ERROR);
 
         // 增加视频观看次数 使用原子操作更新 VideoStats
         boolean updated = videoStatsService.lambdaUpdate().setSql("view_count = view_count + 1").eq(VideoStats::getVideoId, videoActionRequest.getVideoId()).update();
         ThrowUtils.throwIf(!updated, ErrorCode.SYSTEM_ERROR, "更新视频统计失败");
 
-        if (stringRedisTemplate.hasKey("videoDetails:" + videoActionRequest.getVideoId().toString())
-                && Objects.equals(String.valueOf(video.getUpdateTime().getTime()), stringRedisTemplate.opsForHash().get("videoDetails:" + videoActionRequest.getVideoId(), "sourceVersion"))) {
-            stringRedisTemplate.expire("videoDetails:" + videoActionRequest.getVideoId().toString(), VideoConstant.VIDEO_DETAIL_DAYS, TimeUnit.DAYS);
-            return hotVideoDetail(videoActionRequest, video);
-        }
-
-        return publicVideoDetail(videoActionRequest, video);
+        String key = "videoDetails:" + video.videoId();
+        var snapshot = stringRedisTemplate.<String,String>opsForHash().entries(key);
+        var details = cachedDetails(video, snapshot);
+        if (details == null) return publicVideoDetail(videoActionRequest, video);
+        stringRedisTemplate.expire(key, VideoConstant.VIDEO_DETAIL_DAYS, TimeUnit.DAYS);
+        return detailResponse(videoActionRequest, video, details);
     }
 
 
-    public VideoResponse publicVideoDetail(VideoActionRequest videoActionRequest, Video video) {
+    private VideoResponse publicVideoDetail(VideoActionRequest videoActionRequest, VideoMapper.DetailSource video) {
 
         // 获取视频详情
         VideoDetailsResponse videoDetails = videoMapper.getVideoDetails(videoActionRequest.getVideoId());
-
-
-        // 封装响应对象
-        VideoResponse videoResponse = new VideoResponse();
-        videoResponse.setVideoDetailsResponse(videoDetails);
-        videoResponse.setTripleActionResponse(getTripleActionResponse(videoActionRequest));
-        videoResponse.setOnlineBulletList(Boolean.FALSE.equals(videoActionRequest.getIncludeBullets()) ? java.util.List.of() : getVideoBullets(videoActionRequest.getVideoId()));
-        videoResponse.setVideoRecommendListResponse(getRecommendVideos(video.getCategoryId(), videoActionRequest.getVideoId()));
-        videoResponse.setFollow(followService.getFollowType(videoActionRequest.getUserId(), video.getUserId()));
+        ThrowUtils.throwIf(videoDetails == null, ErrorCode.VIDEO_NOT_FOUND_ERROR);
 
 
         //判断热点视频
         QueryWrapper<VideoStats> videoStatsQueryWrapper = new QueryWrapper<>();
         videoStatsQueryWrapper.eq("video_id", videoActionRequest.getVideoId());
         VideoStats videoStats = videoStatsService.getOne(videoStatsQueryWrapper);
+        ThrowUtils.throwIf(videoStats == null, ErrorCode.VIDEO_NOT_FOUND_ERROR);
         if (videoStats.getViewCount() >= VideoConstant.HOT_VIDEO_VIEW_COUNT) {
             Map<String, String> redisVideoDetails = new HashMap<>();
-            redisVideoDetails.put("sourceVersion", String.valueOf(video.getUpdateTime().getTime()));
+            redisVideoDetails.put("sourceVersion", String.valueOf(video.updateTime().getTime()));
             redisVideoDetails.put("videoId", String.valueOf(videoDetails.getVideoId()));
             redisVideoDetails.put("fileUrl", videoDetails.getFileUrl());
             redisVideoDetails.put("userId", String.valueOf(videoDetails.getUserId()));
@@ -261,52 +279,64 @@ public class VideoServiceImpl extends ServiceImpl<VideoMapper, Video>
             redisVideoDetails.put("coinCount", String.valueOf(videoDetails.getCoinCount()));
             redisVideoDetails.put("favoriteCount", String.valueOf(videoDetails.getFavoriteCount()));
             redisVideoDetails.put("commentCount", String.valueOf(videoDetails.getCommentCount()));
-            redisVideoDetails.put("nickname", videoDetails.getNickname());
-            redisVideoDetails.put("avatar", videoDetails.getAvatar());
             stringRedisTemplate.opsForHash().putAll("videoDetails:" + videoActionRequest.getVideoId().toString(), redisVideoDetails);
             stringRedisTemplate.expire("videoDetails:" + videoActionRequest.getVideoId().toString(), VideoConstant.VIDEO_DETAIL_DAYS, TimeUnit.DAYS);
 
         }
-        return videoResponse;
+        return detailResponse(videoActionRequest, video, videoDetails);
     }
 
-
-    public VideoResponse hotVideoDetail(VideoActionRequest videoActionRequest, Video video) {
-
-        // 获取视频详情
-        Map<String, String> redisVideoDetails = stringRedisTemplate.opsForHash().entries("videoDetails:" + videoActionRequest.getVideoId()).entrySet().stream().collect(Collectors.toMap(e -> e.getKey().toString(), e -> e.getValue().toString(), (a, b) -> b, HashMap::new));
-
+    private static VideoDetailsResponse cachedDetails(VideoMapper.DetailSource video, Map<String, String> snapshot) {
+        if (snapshot == null || !String.valueOf(video.updateTime().getTime()).equals(snapshot.get("sourceVersion"))
+                || !video.videoId().toString().equals(snapshot.get("videoId"))
+                || !video.userId().toString().equals(snapshot.get("userId"))
+                || !snapshot.keySet().containsAll(List.of("fileUrl","title","tags","description"))) return null;
         VideoDetailsResponse videoDetails = new VideoDetailsResponse();
-        // 基本视频信息
-        videoDetails.setVideoId(Long.parseLong(redisVideoDetails.get("videoId")));
-        videoDetails.setFileUrl(redisVideoDetails.get("fileUrl"));
-        videoDetails.setUserId(Long.parseLong(redisVideoDetails.get("userId")));
-        videoDetails.setTitle(redisVideoDetails.get("title"));
-        videoDetails.setType(Integer.parseInt(redisVideoDetails.get("type")));
-        videoDetails.setDuration(Double.parseDouble(redisVideoDetails.get("duration")));
-        videoDetails.setTags(redisVideoDetails.get("tags"));
-        videoDetails.setDescription(redisVideoDetails.get("description"));
-        long timestamp = Long.parseLong(redisVideoDetails.get("createTime"));
-        videoDetails.setCreateTime(new Date(timestamp));
-        videoDetails.setViewCount(Integer.parseInt(redisVideoDetails.get("viewCount")));
-        videoDetails.setBulletCount(Integer.parseInt(redisVideoDetails.get("bulletCount")));
-        videoDetails.setLikeCount(Integer.parseInt(redisVideoDetails.get("likeCount")));
-        videoDetails.setCoinCount(Integer.parseInt(redisVideoDetails.get("coinCount")));
-        videoDetails.setFavoriteCount(Integer.parseInt(redisVideoDetails.get("favoriteCount")));
-        videoDetails.setCommentCount(Integer.parseInt(redisVideoDetails.get("commentCount")));
-        videoDetails.setNickname(redisVideoDetails.get("nickname"));
-        videoDetails.setAvatar(redisVideoDetails.get("avatar"));
+        videoDetails.setVideoId(video.videoId());
+        videoDetails.setUserId(video.userId());
+        videoDetails.setFileUrl(snapshot.get("fileUrl"));
+        videoDetails.setTitle(snapshot.get("title"));
+        videoDetails.setTags(snapshot.get("tags"));
+        videoDetails.setDescription(snapshot.get("description"));
+        videoDetails.setNickname(video.nickname());
+        videoDetails.setAvatar(video.avatar());
+        try {
+            videoDetails.setType(Integer.parseInt(snapshot.get("type")));
+            double duration = Double.parseDouble(snapshot.getOrDefault("duration", ""));
+            if (!Double.isFinite(duration)) return null;
+            videoDetails.setDuration(duration);
+            videoDetails.setCreateTime(new Date(Long.parseLong(snapshot.get("createTime"))));
+            videoDetails.setViewCount(Integer.parseInt(snapshot.get("viewCount")));
+            videoDetails.setBulletCount(Integer.parseInt(snapshot.get("bulletCount")));
+            videoDetails.setLikeCount(Integer.parseInt(snapshot.get("likeCount")));
+            videoDetails.setCoinCount(Integer.parseInt(snapshot.get("coinCount")));
+            videoDetails.setFavoriteCount(Integer.parseInt(snapshot.get("favoriteCount")));
+            videoDetails.setCommentCount(Integer.parseInt(snapshot.get("commentCount")));
+        } catch (NumberFormatException malformed) {
+            return null;
+        }
+        return videoDetails;
+    }
 
-
+    private VideoResponse detailResponse(VideoActionRequest videoActionRequest, VideoMapper.DetailSource video, VideoDetailsResponse videoDetails) {
         // 封装响应对象
         VideoResponse videoResponse = new VideoResponse();
         videoResponse.setVideoDetailsResponse(videoDetails);
         videoResponse.setTripleActionResponse(getTripleActionResponse(videoActionRequest));
         videoResponse.setOnlineBulletList(Boolean.FALSE.equals(videoActionRequest.getIncludeBullets()) ? java.util.List.of() : getVideoBullets(videoActionRequest.getVideoId()));
-        videoResponse.setVideoRecommendListResponse(getRecommendVideos(video.getCategoryId(), video.getVideoId()));
-        videoResponse.setFollow(followService.getFollowType(videoActionRequest.getUserId(), video.getUserId()));
+        videoResponse.setVideoRecommendListResponse(getRecommendVideos(video.categoryId(), video.videoId()));
+        videoResponse.setFollow(followService.getFollowType(videoActionRequest.getUserId(), video.userId()));
 
         return videoResponse;
+    }
+
+    @Override
+    public TripleActionResponse interactions(long videoId) {
+        var request = new VideoActionRequest();
+        request.setUserId(currentUser.requireUserId());
+        request.setVideoId(videoId);
+        videoLookup.requirePublished(videoId);
+        return getTripleActionResponse(request);
     }
 
     public TripleActionResponse getTripleActionResponse(VideoActionRequest videoActionRequest) {
@@ -355,8 +385,7 @@ public class VideoServiceImpl extends ServiceImpl<VideoMapper, Video>
         Long vid = videoActionRequest.getVideoId();
         Long uid = currentUser.requireMatchingUser(videoActionRequest.getUserId());
 
-        boolean videoExists = this.lambdaQuery().eq(Video::getVideoId, vid).exists();
-        ThrowUtils.throwIf(!videoExists, ErrorCode.VIDEO_NOT_FOUND_ERROR);
+        videoLookup.lockPublished(vid);
 
         User user = userService.lambdaQuery().eq(User::getUserId, uid).one();
 
@@ -452,7 +481,3 @@ public class VideoServiceImpl extends ServiceImpl<VideoMapper, Video>
     }
 
 }
-
-
-
-

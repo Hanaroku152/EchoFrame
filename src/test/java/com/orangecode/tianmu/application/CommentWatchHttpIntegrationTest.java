@@ -83,8 +83,7 @@ class CommentWatchHttpIntegrationTest {
         if (jdbc == null || !jdbc.matches("jdbc:mysql://127\\.0\\.0\\.1:[0-9]+/comment_watch_http_it.*"))
             throw new IllegalStateException("A dedicated localhost comment_watch_http_it database is required");
         new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
-            new org.springframework.core.io.FileSystemResource("deploy/site/business-schema.sql"),
-            new org.springframework.core.io.FileSystemResource("deploy/site/migrations/20261108_feedback_reactions.sql"))
+            new org.springframework.core.io.FileSystemResource("deploy/site/business-schema.sql"))
             .execute(java.util.Objects.requireNonNull(db.getDataSource()));
         String prevJwtSecret = System.getProperty("tianmu.jwt.secret-base64");
         try {

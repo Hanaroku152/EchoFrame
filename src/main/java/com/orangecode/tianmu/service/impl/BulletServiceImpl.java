@@ -13,7 +13,6 @@ import com.orangecode.tianmu.service.BulletService;
 
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 
 @Service
@@ -24,7 +23,6 @@ public class BulletServiceImpl extends ServiceImpl<BulletMapper, Bullet> impleme
     @Resource private org.springframework.data.redis.core.StringRedisTemplate redis;
     @Resource private com.fasterxml.jackson.databind.ObjectMapper json;
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public boolean deleteVideoBullet(DeleteBulletRequest input) {
         if(input==null || input.getBulletId()==null || input.getVideoId()==null) throw new com.orangecode.tianmu.exception.BusinessException(ErrorCode.PARAMS_ERROR);
         long actor = currentUser.requireMatchingUser(input.getUserId());
