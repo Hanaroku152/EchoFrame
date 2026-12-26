@@ -70,13 +70,17 @@ public record ExecutionPolicySnapshot(String schemaVersion,String semanticsVersi
         Objects.requireNonNull(acceptedAt);Objects.requireNonNull(initialDeadline);Objects.requireNonNull(effectiveDeadline);
         Objects.requireNonNull(foreground);Objects.requireNonNull(timeouts);Objects.requireNonNull(context);Objects.requireNonNull(business);Objects.requireNonNull(model);
     }
+    // Keep the durable policy encoding independent of application mapper settings.
+    private static final com.fasterxml.jackson.databind.ObjectWriter HASH_WRITER =
+            new com.fasterxml.jackson.databind.ObjectMapper()
+                    .enable(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writer();
+
     private String calculatedHash() {
         try {
             var data=new TreeMap<String,Object>();data.put("schema",schemaVersion);data.put("semantics",semanticsVersion);
             data.put("accepted",acceptedAt.toString());data.put("initial",initialDeadline.toString());data.put("effective",effectiveDeadline.toString());
             data.put("window",windowReason);data.put("foreground",foreground);data.put("timeouts",timeouts);data.put("context",context);data.put("business",business);data.put("model",model);
-            var json=new com.fasterxml.jackson.databind.ObjectMapper().enable(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
-            return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(data)));
+            return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(HASH_WRITER.writeValueAsBytes(data)));
         } catch(Exception e){throw new IllegalStateException("Cannot hash execution policy",e);}
     }
     public ExecutionPolicySnapshot signed() {

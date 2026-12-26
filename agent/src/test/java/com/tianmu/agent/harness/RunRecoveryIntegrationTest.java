@@ -56,8 +56,14 @@ class RunRecoveryIntegrationTest {
                 new FileObjectStore(directory),Duration.ofMinutes(15),16);
     }
     @AfterEach void close() {
-        if(repository!=null) repository.close();
-        if(source!=null) source.close();
+        try {
+            // The shared outbox is drained in small batches, including by unrelated memory tests.
+            if (db!=null) db.update("DELETE FROM agent_outbox WHERE tenant_id IN (?,?) AND destination='MEMORY_REFRESH' AND status='PENDING'",
+                    owner.tenantId(),owner.tenantId()+"b");
+        } finally {
+            if (repository!=null) repository.close();
+            if (source!=null) source.close();
+        }
     }
 
     @Test void capacity() throws Exception {

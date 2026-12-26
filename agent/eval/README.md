@@ -4,6 +4,8 @@
 
 ## 文件
 
+- [Harness E7–E8 实验报告](baselines/harness-e78.md)、[逐轮性能](baselines/harness-e7.csv)、[报告核对](baselines/harness-e8.csv)和[模型用量](baselines/harness-e8-cost.csv)分开记录策略序列化、部分 Flash 实测与本地固定回复回放。
+
 - [Harness E5–E6 实验报告](baselines/harness-e56.md)、[指标汇总](baselines/harness-e56.json)、[E5 竞争记录](baselines/harness-e5.csv)和[E6 事件对照](baselines/harness-e6.csv)记录取消、真实线程容量、预算恢复和候选正文的交付边界。
 
 - [Harness E2–E4 重构实验](baselines/harness-e234.md)、[指标汇总](baselines/harness-e234.json)和[逐轮崩溃数据](baselines/harness-e4.csv)记录满载重试、等待扫描和报告交付恢复的本地对照。

@@ -1,0 +1,687 @@
+{
+  "recordedSystemHash": "7cfb4c267b30c587990c48add2594efbf492f5cb65efc6dbc9e288e3d727b4a4",
+  "replaySystemHashes": {
+    "CLASSIFY": "b237622578e06626ca52a0fd7b3a0a654a95ebdd92bc2c7f5b906781742b0ed0",
+    "MERGE": "3d9597c46db9d0bb5bebc3369260769026568bb0fe754840ce36b868352343c1"
+  },
+  "samples": {
+    "conflict1-1": {
+      "input": {
+        "kind": "CLASSIFY",
+        "max_topics": 10,
+        "groups": [
+          {
+            "id": "G1",
+            "source": "COMMENT",
+            "text": "希望去掉背景音乐",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": null,
+            "count": 1,
+            "candidate_cluster": "K1"
+          },
+          {
+            "id": "G2",
+            "source": "COMMENT",
+            "text": "只听原声更好",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": null,
+            "count": 1,
+            "candidate_cluster": "K2"
+          }
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "背景音乐与原声偏好",
+            "observation": "有观众希望去掉背景音乐，也有观众认为只听原声更好，两者都指向对配乐干扰的顾虑，倾向保留或突出原声。",
+            "recommendation": "可考虑提供无背景音乐或原声版本，或在配乐音量较低时保留原声；具体是否去掉配乐仍需结合内容需要判断。"
+          }
+        ],
+        "assignments": {
+          "G1": "T1",
+          "G2": "T1"
+        }
+      }
+    },
+    "conflict1-2": {
+      "input": {
+        "kind": "CLASSIFY",
+        "max_topics": 10,
+        "groups": [
+          {
+            "id": "G1",
+            "source": "DANMAKU",
+            "text": "喜欢现在的背景音乐",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": 1000,
+            "count": 1,
+            "candidate_cluster": "K1"
+          },
+          {
+            "id": "G2",
+            "source": "DANMAKU",
+            "text": "请保留配乐",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": 2000,
+            "count": 1,
+            "candidate_cluster": "K2"
+          }
+        ],
+        "topic_directory": [
+          {
+            "key": "T1",
+            "title": "背景音乐与原声偏好"
+          }
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "背景音乐与原声偏好",
+            "observation": "有观众明确表示“喜欢现在的背景音乐”，并希望“请保留配乐”，即对当前配乐持肯定态度，倾向维持现状。两条反馈均未说明具体曲目、使用场景或是否偏好原声，因此只能确认对现有配乐的保留意愿，不能推断其对原声或其他声音方案的态度。",
+            "recommendation": "在后续调整中可优先保留现有配乐；若需更换或加入原声，建议先征询观众意见，避免在未确认偏好前改动。"
+          }
+        ],
+        "assignments": {
+          "G1": "T1",
+          "G2": "T1"
+        }
+      }
+    },
+    "conflict1-3": {
+      "input": {
+        "kind": "MERGE",
+        "max_topics": 2,
+        "children": [
+          {
+            "id": "C1",
+            "title": "背景音乐与原声偏好",
+            "observation": "有观众希望去掉背景音乐，也有观众认为只听原声更好，两者都指向对配乐干扰的顾虑，倾向保留或突出原声。",
+            "recommendation": "可考虑提供无背景音乐或原声版本，或在配乐音量较低时保留原声；具体是否去掉配乐仍需结合内容需要判断。",
+            "messages": 2,
+            "author_messages": 0
+          },
+          {
+            "id": "C2",
+            "title": "背景音乐与原声偏好",
+            "observation": "有观众明确表示“喜欢现在的背景音乐”，并希望“请保留配乐”，即对当前配乐持肯定态度，倾向维持现状。两条反馈均未说明具体曲目、使用场景或是否偏好原声，因此只能确认对现有配乐的保留意愿，不能推断其对原声或其他声音方案的态度。",
+            "recommendation": "在后续调整中可优先保留现有配乐；若需更换或加入原声，建议先征询观众意见，避免在未确认偏好前改动。",
+            "messages": 2,
+            "author_messages": 0
+          }
+        ],
+        "expected_input_ids": [
+          "C1",
+          "C2"
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "背景音乐与原声偏好",
+            "observation": "观众对配乐存在分歧：一部分希望去掉背景音乐或只听原声，认为配乐可能干扰内容；另一部分明确表示“喜欢现在的背景音乐”，并希望“请保留配乐”，倾向维持现状。两类反馈均未说明具体曲目、使用场景或对原声的完整态度，因此只能确认对配乐保留或弱化的不同意愿，不能推断其是否排斥其他声音方案。",
+            "recommendation": "可考虑提供无背景音乐或原声版本，或在配乐音量较低时保留原声；同时保留现有配乐作为默认方案。若需更换配乐或加入原声，建议先征询观众意见，避免在未确认偏好前改动。"
+          }
+        ],
+        "assignments": {
+          "C1": "T1",
+          "C2": "T1"
+        }
+      }
+    },
+    "edge1-1": {
+      "input": {
+        "kind": "CLASSIFY",
+        "max_topics": 10,
+        "groups": [
+          {
+            "id": "G1",
+            "source": "COMMENT",
+            "text": "开头目录很清楚",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": null,
+            "count": 1,
+            "candidate_cluster": "K1"
+          }
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "开头目录清晰",
+            "observation": "有观众肯定视频开头的目录结构清楚，认为便于了解内容安排。",
+            "recommendation": "可保持开头目录的清晰呈现方式。"
+          }
+        ],
+        "assignments": {
+          "G1": "T1"
+        }
+      }
+    },
+    "edge1-2": {
+      "input": {
+        "kind": "CLASSIFY",
+        "max_topics": 10,
+        "groups": [
+          {
+            "id": "G1",
+            "source": "DANMAKU",
+            "text": "结尾目录很实用",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": 1000,
+            "count": 1,
+            "candidate_cluster": "K1"
+          }
+        ],
+        "topic_directory": [
+          {
+            "key": "T1",
+            "title": "开头目录清晰"
+          }
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "结尾目录实用",
+            "observation": "有观众认为结尾的目录很实用，属于对现有内容的肯定。",
+            "recommendation": "可保持结尾目录的呈现方式；若后续调整结构，注意保留这一实用性。"
+          }
+        ],
+        "assignments": {
+          "G1": "T1"
+        }
+      }
+    },
+    "edge1-3": {
+      "input": {
+        "kind": "MERGE",
+        "max_topics": 2,
+        "children": [
+          {
+            "id": "C1",
+            "title": "开头目录清晰",
+            "observation": "有观众肯定视频开头的目录结构清楚，认为便于了解内容安排。",
+            "recommendation": "可保持开头目录的清晰呈现方式。",
+            "messages": 1,
+            "author_messages": 0
+          },
+          {
+            "id": "C2",
+            "title": "结尾目录实用",
+            "observation": "有观众认为结尾的目录很实用，属于对现有内容的肯定。",
+            "recommendation": "可保持结尾目录的呈现方式；若后续调整结构，注意保留这一实用性。",
+            "messages": 1,
+            "author_messages": 0
+          }
+        ],
+        "expected_input_ids": [
+          "C1",
+          "C2"
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "开头与结尾目录的清晰实用性",
+            "observation": "有观众肯定视频开头的目录结构清楚，便于了解内容安排；也有观众认为结尾的目录很实用。两者都是对现有目录呈现方式的肯定，未提供相反意见或具体改进诉求。",
+            "recommendation": "可保持开头与结尾目录的清晰呈现方式；若后续调整视频结构，注意保留目录的清晰性和实用性。"
+          }
+        ],
+        "assignments": {
+          "C1": "T1",
+          "C2": "T1"
+        }
+      }
+    },
+    "edge2-1": {
+      "input": {
+        "kind": "CLASSIFY",
+        "max_topics": 10,
+        "groups": [
+          {
+            "id": "G1",
+            "source": "COMMENT",
+            "text": "片尾请标注曲名",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": null,
+            "count": 1,
+            "candidate_cluster": "K1"
+          }
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "片尾标注曲名",
+            "observation": "有观众提出希望片尾标注曲名，属于对视频信息补充的请求，未涉及对现有片尾的具体评价。",
+            "recommendation": "若视频使用了配乐，可在片尾或简介中标注曲名，方便观众查找。"
+          }
+        ],
+        "assignments": {
+          "G1": "T1"
+        }
+      }
+    },
+    "edge2-2": {
+      "input": {
+        "kind": "CLASSIFY",
+        "max_topics": 10,
+        "groups": [
+          {
+            "id": "G1",
+            "source": "DANMAKU",
+            "text": "开头音乐叫什么",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": 1000,
+            "count": 1,
+            "candidate_cluster": "K1"
+          }
+        ],
+        "topic_directory": [
+          {
+            "key": "T1",
+            "title": "片尾标注曲名"
+          }
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "询问开头音乐曲名",
+            "observation": "有观众在开头位置发弹幕询问“开头音乐叫什么”，属于对片头配乐名称的提问，未表达对音乐本身的评价或改进意见。",
+            "recommendation": "可在片头或简介中标注所用配乐曲名，便于观众查找；若曲名不便公开，可说明来源或授权情况。"
+          }
+        ],
+        "assignments": {
+          "G1": "T1"
+        }
+      }
+    },
+    "edge2-3": {
+      "input": {
+        "kind": "MERGE",
+        "max_topics": 2,
+        "children": [
+          {
+            "id": "C1",
+            "title": "片尾标注曲名",
+            "observation": "有观众提出希望片尾标注曲名，属于对视频信息补充的请求，未涉及对现有片尾的具体评价。",
+            "recommendation": "若视频使用了配乐，可在片尾或简介中标注曲名，方便观众查找。",
+            "messages": 1,
+            "author_messages": 0
+          },
+          {
+            "id": "C2",
+            "title": "询问开头音乐曲名",
+            "observation": "有观众在开头位置发弹幕询问“开头音乐叫什么”，属于对片头配乐名称的提问，未表达对音乐本身的评价或改进意见。",
+            "recommendation": "可在片头或简介中标注所用配乐曲名，便于观众查找；若曲名不便公开，可说明来源或授权情况。",
+            "messages": 1,
+            "author_messages": 0
+          }
+        ],
+        "expected_input_ids": [
+          "C1",
+          "C2"
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "配乐曲名标注与查询",
+            "observation": "有观众希望片尾标注曲名，也有观众在开头位置发弹幕询问“开头音乐叫什么”。两者都是对配乐名称信息的查询需求，未涉及对音乐本身的评价或改进意见。",
+            "recommendation": "若视频使用了配乐，可在片尾或简介中标注曲名，方便观众查找；若曲名不便公开，可说明来源或授权情况。"
+          }
+        ],
+        "assignments": {
+          "C1": "T1",
+          "C2": "T1"
+        }
+      }
+    },
+    "low1-1": {
+      "input": {
+        "kind": "CLASSIFY",
+        "max_topics": 10,
+        "groups": [
+          {
+            "id": "G1",
+            "source": "COMMENT",
+            "text": "想要慢放打结那一步",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": null,
+            "count": 1,
+            "candidate_cluster": "K1"
+          }
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "希望慢放打结步骤",
+            "observation": "有观众提出想要慢放打结那一步，属于对特定操作步骤的观看节奏需求，未说明具体原因或期望的慢放时长。",
+            "recommendation": "若后续内容涉及打结步骤，可考虑对该步骤做慢放或单独展示，便于看清动作细节。"
+          }
+        ],
+        "assignments": {
+          "G1": "T1"
+        }
+      }
+    },
+    "low2-1": {
+      "input": {
+        "kind": "CLASSIFY",
+        "max_topics": 10,
+        "groups": [
+          {
+            "id": "G1",
+            "source": "DANMAKU",
+            "text": "这段笛声很好听",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": 1000,
+            "count": 1,
+            "candidate_cluster": "K1"
+          }
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "笛声听感",
+            "observation": "有观众在播放约1秒处表示“这段笛声很好听”，是对笛声听感的正面评价；未说明具体音色、技巧或对应片段，也未提出改进意见。",
+            "recommendation": "可保持现有笛声表现；若后续想了解更具体的偏好，可邀请观众说明喜欢的音色或段落。"
+          }
+        ],
+        "assignments": {
+          "G1": "T1"
+        }
+      }
+    },
+    "normal1-1": {
+      "input": {
+        "kind": "CLASSIFY",
+        "max_topics": 10,
+        "groups": [
+          {
+            "id": "G1",
+            "source": "COMMENT",
+            "text": "字幕有点小，希望放大",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": null,
+            "count": 1,
+            "candidate_cluster": "K1"
+          },
+          {
+            "id": "G2",
+            "source": "COMMENT",
+            "text": "能把字幕调大吗",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": null,
+            "count": 1,
+            "candidate_cluster": "K2"
+          }
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "字幕字号偏小，希望放大",
+            "observation": "有观众反馈字幕有点小，并希望把字幕调大；另有观众以提问方式询问能否调大字幕。两条表达指向同一诉求，均为对字幕显示大小的改进期望，未涉及具体字号或调整方式。",
+            "recommendation": "可考虑在后续视频中适当放大字幕字号，或提供可切换的字幕大小选项；具体字号需结合画面与可读性测试确定。"
+          }
+        ],
+        "assignments": {
+          "G1": "T1",
+          "G2": "T1"
+        }
+      }
+    },
+    "normal1-2": {
+      "input": {
+        "kind": "CLASSIFY",
+        "max_topics": 10,
+        "groups": [
+          {
+            "id": "G1",
+            "source": "DANMAKU",
+            "text": "手机上看不清字幕",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": 1000,
+            "count": 1,
+            "candidate_cluster": "K1"
+          },
+          {
+            "id": "G2",
+            "source": "DANMAKU",
+            "text": "字幕再大一点",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": 2000,
+            "count": 1,
+            "candidate_cluster": "K2"
+          }
+        ],
+        "topic_directory": [
+          {
+            "key": "T1",
+            "title": "字幕字号偏小，希望放大"
+          }
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "字幕字号偏小，希望放大",
+            "observation": "有观众反馈在手机上看不清字幕，并希望字幕再大一点；两条表达指向同一诉求，即当前字幕字号偏小、可读性不足。",
+            "recommendation": "可考虑适当放大字幕字号，并优先在手机端检查可读性；具体字号需结合画面与播放环境测试后确定。"
+          }
+        ],
+        "assignments": {
+          "G1": "T1",
+          "G2": "T1"
+        }
+      }
+    },
+    "normal1-3": {
+      "input": {
+        "kind": "MERGE",
+        "max_topics": 2,
+        "children": [
+          {
+            "id": "C1",
+            "title": "字幕字号偏小，希望放大",
+            "observation": "有观众反馈字幕有点小，并希望把字幕调大；另有观众以提问方式询问能否调大字幕。两条表达指向同一诉求，均为对字幕显示大小的改进期望，未涉及具体字号或调整方式。",
+            "recommendation": "可考虑在后续视频中适当放大字幕字号，或提供可切换的字幕大小选项；具体字号需结合画面与可读性测试确定。",
+            "messages": 2,
+            "author_messages": 0
+          },
+          {
+            "id": "C2",
+            "title": "字幕字号偏小，希望放大",
+            "observation": "有观众反馈在手机上看不清字幕，并希望字幕再大一点；两条表达指向同一诉求，即当前字幕字号偏小、可读性不足。",
+            "recommendation": "可考虑适当放大字幕字号，并优先在手机端检查可读性；具体字号需结合画面与播放环境测试后确定。",
+            "messages": 2,
+            "author_messages": 0
+          }
+        ],
+        "expected_input_ids": [
+          "C1",
+          "C2"
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "字幕字号偏小，希望放大",
+            "observation": "观众反馈字幕有点小，在手机上看不清，希望把字幕调大；也有观众以提问方式询问能否调大字幕。这些表达都指向字幕显示大小与可读性不足，未提出具体字号或调整方式。",
+            "recommendation": "可考虑在后续视频中适当放大字幕字号，或提供可切换的字幕大小选项，并优先在手机端检查可读性；具体字号需结合画面与播放环境测试后确定。"
+          }
+        ],
+        "assignments": {
+          "C1": "T1",
+          "C2": "T1"
+        }
+      }
+    },
+    "normal2-1": {
+      "input": {
+        "kind": "CLASSIFY",
+        "max_topics": 10,
+        "groups": [
+          {
+            "id": "G1",
+            "source": "COMMENT",
+            "text": "请补充原料克数",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": null,
+            "count": 1,
+            "candidate_cluster": "K1"
+          },
+          {
+            "id": "G2",
+            "source": "COMMENT",
+            "text": "希望配料表注明重量",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": null,
+            "count": 1,
+            "candidate_cluster": "K2"
+          }
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "希望配料表补充原料克数",
+            "observation": "有观众提出“请补充原料克数”，另有观众希望“配料表注明重量”，两者都指向配料信息中缺少具体用量，属于同一诉求。",
+            "recommendation": "可在配料表中为各原料标注克数或重量；若部分原料用量不便固定，可注明范围或说明按口味调整。"
+          }
+        ],
+        "assignments": {
+          "G1": "T1",
+          "G2": "T1"
+        }
+      }
+    },
+    "normal2-2": {
+      "input": {
+        "kind": "CLASSIFY",
+        "max_topics": 10,
+        "groups": [
+          {
+            "id": "G1",
+            "source": "DANMAKU",
+            "text": "面粉用了多少克",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": 1000,
+            "count": 1,
+            "candidate_cluster": "K1"
+          },
+          {
+            "id": "G2",
+            "source": "DANMAKU",
+            "text": "糖要放几克",
+            "reply_context": "",
+            "author": false,
+            "playback_ms": 2000,
+            "count": 1,
+            "candidate_cluster": "K2"
+          }
+        ],
+        "topic_directory": [
+          {
+            "key": "T1",
+            "title": "希望配料表补充原料克数"
+          }
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "希望配料表补充原料克数",
+            "observation": "观众在弹幕中分别询问面粉和糖的具体用量（“面粉用了多少克”“糖要放几克”），希望视频给出可操作的克数而非仅凭目测。两条均为提问，未表达对现有做法的否定。",
+            "recommendation": "可在配方说明或字幕中补充面粉、糖等主要原料的克数；若用量随口味或份量变化，可给出基准克数并说明调整范围。"
+          }
+        ],
+        "assignments": {
+          "G1": "T1",
+          "G2": "T1"
+        }
+      }
+    },
+    "normal2-3": {
+      "input": {
+        "kind": "MERGE",
+        "max_topics": 2,
+        "children": [
+          {
+            "id": "C1",
+            "title": "希望配料表补充原料克数",
+            "observation": "有观众提出“请补充原料克数”，另有观众希望“配料表注明重量”，两者都指向配料信息中缺少具体用量，属于同一诉求。",
+            "recommendation": "可在配料表中为各原料标注克数或重量；若部分原料用量不便固定，可注明范围或说明按口味调整。",
+            "messages": 2,
+            "author_messages": 0
+          },
+          {
+            "id": "C2",
+            "title": "希望配料表补充原料克数",
+            "observation": "观众在弹幕中分别询问面粉和糖的具体用量（“面粉用了多少克”“糖要放几克”），希望视频给出可操作的克数而非仅凭目测。两条均为提问，未表达对现有做法的否定。",
+            "recommendation": "可在配方说明或字幕中补充面粉、糖等主要原料的克数；若用量随口味或份量变化，可给出基准克数并说明调整范围。",
+            "messages": 2,
+            "author_messages": 0
+          }
+        ],
+        "expected_input_ids": [
+          "C1",
+          "C2"
+        ]
+      },
+      "output": {
+        "topics": [
+          {
+            "key": "T1",
+            "title": "希望配料表补充原料克数",
+            "observation": "观众提出“请补充原料克数”，并希望“配料表注明重量”；另有弹幕分别询问“面粉用了多少克”“糖要放几克”，希望视频给出可操作的克数而非仅凭目测。这些表达都指向配料信息中缺少具体用量，属于同一诉求；其中询问面粉、糖用量的两条为提问，未表达对现有做法的否定。",
+            "recommendation": "可在配料表、配方说明或字幕中为各原料标注克数或重量，优先补充面粉、糖等主要原料；若部分原料用量不便固定或随口味、份量变化，可注明范围或说明按口味调整。"
+          }
+        ],
+        "assignments": {
+          "C1": "T1",
+          "C2": "T1"
+        }
+      }
+    }
+  }
+}
