@@ -29,6 +29,29 @@ public final class BusinessTaskExecutionPolicy implements TaskExecutionPolicy {
         this.reportRouting = preparation.reportExecutionAcceleration();
     }
 
+    private static boolean initialConversation(ModelContext c) {
+        return c.task()!=null && "conversation".equals(c.task().specification().type())
+                && c.preparation()!=null && !c.finalizing() && c.reportState()==null
+                && c.activeSkills().isEmpty() && c.observations().isEmpty() && c.exchanges().isEmpty()
+                && c.instructions().toolChoice()==ModelInstructions.ToolChoice.AUTO
+                && c.instructions().requiredAction().isEmpty();
+    }
+
+    @Override
+    public boolean permitsStreaming(ModelContext c) {
+        if (!initialConversation(c)) return false;
+        var decision=c.preparation().decision();
+        if (decision!=null) {
+            var scope=decision.scope();
+            if (scope.resource()!=TurnScope.Resource.NONE || scope.explicitHistory()
+                    || scope.topic()==TurnScope.Topic.UNCERTAIN || scope.anchorRunId()!=null) return false;
+        }
+        var memory=c.memory();
+        return memory!=null && memory.environment()==null && memory.focus()==null
+                && memory.persistent().isEmpty() && memory.compaction().isEmpty()
+                && memory.recent().isEmpty() && "".equals(memory.olderSummary()) && !memory.truncated();
+    }
+
     @Override
     public java.util.Optional<String> repeatedReadQuestion(ModelContext context, com.tianmu.agent.core.AgentTypes.ToolCall call) {
         if(context.task()==null || !"resource.lookup".equals(context.task().specification().type())
@@ -66,11 +89,7 @@ public final class BusinessTaskExecutionPolicy implements TaskExecutionPolicy {
     public CallIntent callIntent(ModelContext c) {
         var req = c.preparation();
         var plan = ResponsePlan.of(req);
-        if (plan == null || c.task() == null || !"conversation".equals(c.task().specification().type())
-                || c.finalizing() || c.reportState() != null || !c.activeSkills().isEmpty()
-                || !c.exchanges().isEmpty() || !c.observations().isEmpty()
-                || c.instructions().toolChoice() != ModelInstructions.ToolChoice.AUTO
-                || !c.instructions().requiredAction().isEmpty()) return CallIntent.PROTECTED;
+        if (plan == null || !initialConversation(c)) return CallIntent.PROTECTED;
         var scope = req.decision().scope();
         if (scope.explicitHistory() || scope.resource() == TurnScope.Resource.CONFLICT
                 || scope.topic() == TurnScope.Topic.UNCERTAIN) return CallIntent.PROTECTED;

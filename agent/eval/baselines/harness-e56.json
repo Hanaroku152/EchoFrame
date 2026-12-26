@@ -1,0 +1,180 @@
+{
+  "before": {
+    "E5": {
+      "occupied": 2,
+      "peak": 2,
+      "saturation_rejections": 100,
+      "recovered": 2,
+      "success_wins": 6,
+      "cancel_wins": 94,
+      "terminal_checks": 102,
+      "charged_tokens": 16384,
+      "unsettled": 2,
+      "background_calls": 4,
+      "total_calls": 6,
+      "finalization": [
+        [
+          "1",
+          "1",
+          "FAILED",
+          "MODEL_CALL_BUDGET_EXCEEDED"
+        ],
+        [
+          "2",
+          "2",
+          "SUCCEEDED",
+          "null"
+        ]
+      ]
+    },
+    "E6": {
+      "protected": 12,
+      "marker_runs": 10,
+      "marker_delta_events": 12,
+      "history_marker_runs": 0,
+      "cursor_event_counts": {
+        "0": 512,
+        "509": 3,
+        "510": 2,
+        "511": 1
+      },
+      "terminal_marker_flags": [
+        [
+          "FAILED",
+          true,
+          true,
+          true
+        ],
+        [
+          "CANCELLED",
+          true,
+          true,
+          true
+        ],
+        [
+          "NEEDS_INPUT",
+          true,
+          true,
+          true
+        ],
+        [
+          "SUCCEEDED",
+          true,
+          true,
+          true
+        ]
+      ],
+      "vue_marker_and_official_counts": {
+        "RUNNING": [
+          2,
+          0
+        ],
+        "FAILED": [
+          2,
+          0
+        ],
+        "CANCELLED": [
+          2,
+          0
+        ],
+        "NEEDS_INPUT": [
+          1,
+          0
+        ],
+        "SUCCEEDED": [
+          1,
+          1
+        ]
+      }
+    }
+  },
+  "after": {
+    "E5": {
+      "occupied": 2,
+      "peak": 2,
+      "saturation_rejections": 100,
+      "recovered": 2,
+      "success_wins": 7,
+      "cancel_wins": 93,
+      "terminal_checks": 102,
+      "charged_tokens": 16384,
+      "unsettled": 2,
+      "background_calls": 4,
+      "total_calls": 6,
+      "finalization": [
+        [
+          "1",
+          "1",
+          "FAILED",
+          "MODEL_CALL_BUDGET_EXCEEDED"
+        ],
+        [
+          "2",
+          "2",
+          "SUCCEEDED",
+          "null"
+        ]
+      ]
+    },
+    "E6": {
+      "protected": 12,
+      "marker_runs": 0,
+      "marker_delta_events": 0,
+      "history_marker_runs": 0,
+      "cursor_event_counts": {
+        "0": 512,
+        "509": 3,
+        "510": 2,
+        "511": 1
+      },
+      "terminal_marker_flags": [
+        [
+          "FAILED",
+          false,
+          false,
+          false
+        ],
+        [
+          "CANCELLED",
+          false,
+          false,
+          false
+        ],
+        [
+          "NEEDS_INPUT",
+          false,
+          false,
+          false
+        ],
+        [
+          "SUCCEEDED",
+          false,
+          false,
+          false
+        ]
+      ],
+      "vue_marker_and_official_counts": {
+        "RUNNING": [
+          1,
+          0
+        ],
+        "FAILED": [
+          0,
+          0
+        ],
+        "CANCELLED": [
+          0,
+          0
+        ],
+        "NEEDS_INPUT": [
+          0,
+          0
+        ],
+        "SUCCEEDED": [
+          0,
+          1
+        ]
+      }
+    }
+  }
+}
