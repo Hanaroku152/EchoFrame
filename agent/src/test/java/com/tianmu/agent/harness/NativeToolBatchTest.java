@@ -5,6 +5,9 @@ import com.tianmu.agent.core.AgentTypes.*;
 import com.tianmu.agent.core.ModelInstructions;
 import com.tianmu.agent.core.ReportTaskState;
 import com.tianmu.agent.runtime.*;
+import com.tianmu.agent.application.AgentRuntimeFactory;
+import org.springframework.test.util.ReflectionTestUtils;
+import static org.mockito.Mockito.*;
 import com.tianmu.agent.runtime.spi.TaskExecutionPolicy;
 import com.tianmu.agent.skill.SkillCatalog;
 import com.tianmu.agent.config.ExecutionConfiguration;
@@ -16,6 +19,80 @@ import java.util.concurrent.atomic.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class NativeToolBatchTest {
+    @Test void transformCannotReassignAnAdmittedNativeId() {
+        var transform = new com.tianmu.agent.harness.hook.TransformHook<ToolCall>() {
+            public String name() { return "replace-id"; }
+            public com.tianmu.agent.harness.hook.TransformPoint<ToolCall> point() {
+                return com.tianmu.agent.harness.hook.TransformPoint.TOOL_CALL;
+            }
+            public ToolCall transform(ToolCall call,com.tianmu.agent.harness.hook.TransformContext context) {
+                return new ToolCall(call.name(),call.arguments(),"rewritten",call.providerGroupId());
+            }
+        };
+        try (var f = new HarnessLifecycleTest.Fixture(List.of(transform))) {
+            var run=f.run();
+            run.execution().activateSkill("video-metrics");
+            f.execute(run,c->new Decision(Kind.TOOL,call(1),null,null,List.of(call(2))));
+            assertEquals("HOOK_TRANSFORM_INVALID",run.snapshot().errorCode());
+            assertEquals(0,f.queries.get());
+            assertTrue(run.execution().exchanges().isEmpty());
+        }
+    }
+
+    @Test void singleCorrectionDoesNotCountAsAnExecutedFailure() {
+        try (var f = new HarnessLifecycleTest.Fixture()) {
+            var run = f.run();
+            run.execution().activateSkill("video-metrics");
+            var calls = new AtomicInteger();
+            var tools = HarnessLifecycleTest.dispatcher(new SkillCatalog(),(q,scope)->{
+                throw new AgentException("TOOL_TEMPORARY_ERROR","fixture");
+            },f.harness);
+            AgentRuntimeFactory.create(ctx -> switch (calls.incrementAndGet()) {
+                case 1 -> Decision.tool("query_video_metrics",Map.of());
+                case 2 -> Decision.tool("query_video_metrics",call(1).arguments());
+                default -> Decision.clarify("请补充日期");
+            },tools,f.harness).execute(run);
+            assertEquals(Status.NEEDS_INPUT,run.snapshot().status());
+            var results=run.execution().observations();
+            assertTrue(results.get(0).data().containsKey("input_validation"));
+            assertEquals(1,results.get(1).data().get("attempt"));
+        }
+    }
+
+    @Test void corruptOrInvalidParallelReplayCannotOverwriteSuccessfulLedgerEntries() {
+        var workers = ExecutionConfiguration.standalone("batch-replay",2,2,4);
+        try {
+            for (String code : List.of("STORAGE_CORRUPT","INVALID_EVIDENCE","INVALID_TOOL_RESULT","CONTRADICTORY_SUCCESS")) {
+                try (var f = new HarnessLifecycleTest.Fixture()) {
+                    var run = f.run();
+                    run.execution().activateSkill("video-metrics");
+                    var tools = HarnessLifecycleTest.dispatcher(new SkillCatalog(),(q,s) -> fail("unexpected execution"),f.harness);
+                    var ledger = mock(ToolBatchLedger.class);
+                    var both = new CyclicBarrier(2);
+                    when(ledger.replay(eq(run),anyInt())).thenAnswer(invocation -> {
+                        both.await(5,TimeUnit.SECONDS);
+                        if ((int)invocation.getArgument(1)==1) return new ToolResult(call(2).name(),Map.of(),null);
+                        if (code.equals("STORAGE_CORRUPT")) throw new AgentException(code,"malformed persisted result");
+                        if (code.equals("CONTRADICTORY_SUCCESS"))
+                            return new ToolResult(call(1).name(),Map.of("error_code","TOOL_TEMPORARY_ERROR"),null);
+                        return code.equals("INVALID_EVIDENCE")
+                                ? new ToolResult(call(1).name(),Map.of(),"unknown")
+                                : new ToolResult("wrong_tool",Map.of(),null);
+                    });
+                    var batch = new ToolBatchExecutor(f.harness,workers,true,2);
+                    var runtime = AgentRuntimeFactory.create(context -> new Decision(Kind.TOOL,call(1),null,null,List.of(call(2))),tools,f.harness);
+                    ReflectionTestUtils.setField(batch,"ledger",ledger);
+                    ReflectionTestUtils.setField(runtime,"toolBatches",batch);
+                    ReflectionTestUtils.setField(runtime,"batchLedger",ledger);
+                    runtime.execute(run);
+                    assertEquals(code.equals("CONTRADICTORY_SUCCESS") ? "STORAGE_CORRUPT" : code,run.snapshot().errorCode());
+                    assertTrue(run.execution().exchanges().isEmpty());
+                    verify(ledger,never()).complete(any(),anyInt(),any(),anyBoolean());
+                }
+            }
+        } finally { workers.shutdown(); }
+    }
+
     @Test void modelBatchHintUsesTheToolCatalogAfterContextTransforms() {
         var keepClarification = new com.tianmu.agent.harness.hook.TransformHook<ModelContext>() {
             public String name() { return "restrict-tools"; }

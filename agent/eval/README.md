@@ -4,6 +4,8 @@
 
 ## 文件
 
+- [Harness E0/E1 工具执行语义实验](baselines/harness-e01.md)与[逐条对照数据](baselines/harness-e01.csv)记录串并行决策、原生配对、恢复计数和报告交付的本地脚本验证。
+
 - `scenarios.json`：24条业务场景清单，均仍为 draft；不是已通过的真实模型问题集。
 - `engineering-cases.json`：其中7条场景的工程 fixture 绑定，逐条声明实际覆盖和未评测内容。
 - `manual-case.example.json`：真实素材的标注模板。没有绑定授权素材、数据版本和人工/SQL 对照时，保持 draft。

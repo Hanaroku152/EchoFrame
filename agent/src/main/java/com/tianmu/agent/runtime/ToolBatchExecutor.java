@@ -46,10 +46,15 @@ public final class ToolBatchExecutor {
                         run.checkpoint();TraceDetails.input(call);
                         var cached = ledger == null ? null : ledger.replay(run, callIndex);
                         ToolResult result;
-                        try {
-                            result = cached == null ? branch.execute() : cached;
-                        } catch (AgentException failure) {
-                            result = ToolDispatcher.failureFeedback(call.name(), failure, true);
+                        if (cached != null) {
+                            if (cached.data().containsKey("error_code"))
+                                throw new AgentException("STORAGE_CORRUPT","Successful tool record contains an error");
+                            result = cached;
+                        } else {
+                            try { result = branch.execute(); }
+                            catch (AgentException failure) {
+                                result = ToolDispatcher.failureFeedback(call.name(), failure, true);
+                            }
                         }
                         branch.validate(result);
                         TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(), Map.of(

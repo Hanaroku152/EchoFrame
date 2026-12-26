@@ -256,7 +256,11 @@ public class ToolDispatcher {
         public ToolResult execute(){
             run.checkpoint();run.verifyMemory();
             ToolArguments.validate(call,registry.definition(call.name()));
-            var result=tool.execute(call,context);validate(result);return result;
+            var result=tool.execute(call,context);
+            validate(result);
+            if (result.data().containsKey("error_code"))
+                throw new AgentException("INVALID_TOOL_RESULT","Handlers cannot manufacture failure feedback");
+            return result;
         }
         public void validate(ToolResult result){
             if(result==null || !result.tool().equals(call.name()) || result.pending()!=null && (!tool.parallelSubmission() || !result.pending().equals(submittedOperation)) || result.terminalAnswer()!=null || result.terminalClarification()!=null || result.data().containsKey("input_validation") || result.data().containsKey("batch_validation"))
@@ -306,7 +310,8 @@ public class ToolDispatcher {
             ToolResult result = tool.execute(normalized, context);
             layer="RESULT";
             run.checkpoint();
-            if (result == null || !call.name().equals(result.tool()) || result.data().containsKey("input_validation") || result.data().containsKey("batch_validation")
+            if (result == null || !call.name().equals(result.tool()) || result.data().containsKey("error_code")
+                    || result.data().containsKey("input_validation") || result.data().containsKey("batch_validation")
                     || result.terminalClarification()!=null && !call.name().equals("ask_clarification"))
                 throw new AgentException("INVALID_TOOL_RESULT", "Tool result does not match the registered handler or uses host-reserved feedback");
             TraceDetails.capture("output", result, "TOOL_RESULT");

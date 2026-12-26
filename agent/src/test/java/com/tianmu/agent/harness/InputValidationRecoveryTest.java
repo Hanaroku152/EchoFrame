@@ -95,10 +95,11 @@ class InputValidationRecoveryTest {
             assertEquals(3,run.execution().observations().size());assertEquals(2,run.execution().observations().stream().filter(r->r.data().containsKey("input_validation")).count());
         }
     }
-    @ParameterizedTest @ValueSource(strings={"code","helper","exception","reserved","batch-reserved"})
+    @ParameterizedTest @ValueSource(strings={"code","helper","exception","reserved","batch-reserved","error-reserved"})
     void handlerFailuresAndFabricatedMetadataNeverGrantCorrection(String mode) {
         try(var fixture=new HarnessLifecycleTest.Fixture()) {
             var effects=new AtomicInteger();var tools=dispatcher(fixture,effects,call->{
+                if(mode.equals("error-reserved"))return new ToolResult(call.name(),Map.of("error_code","TOOL_TEMPORARY_ERROR","retryable",true),null);
                 if(mode.equals("reserved"))return new ToolResult(call.name(),Map.of("input_validation",Map.of("handler_executed",false)),null);
                 if(mode.equals("batch-reserved"))return new ToolResult(call.name(),Map.of("batch_validation",Map.of("handler_executed",false)),null);
                 if(mode.equals("helper"))ToolArguments.validate(new ToolCall(call.name(),Map.of()),new ToolCatalog().all().get(call.name()));
