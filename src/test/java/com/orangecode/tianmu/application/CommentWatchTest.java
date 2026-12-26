@@ -1597,13 +1597,21 @@ class CommentWatchTest {
     void pureEmojiAndSymbolOnlyCommentsRouteToManualChatDeterministicallyWithoutSwallowingQuestions() throws Exception {
         assertTrue(CommentWatchGuard.isSymbolOrEmojiOnly("   👏🔥❤️   "));
         assertTrue(CommentWatchGuard.isSymbolOrEmojiOnly("┏┓┏┓"));
+        assertTrue(CommentWatchGuard.isSymbolOrEmojiOnly("[打call]"));
+        assertTrue(CommentWatchGuard.isSymbolOrEmojiOnly("[打call][点赞] 👏"));
         assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("？？？"));
         assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[doge]"));
+        assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[吐]"));
+        assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[问号]"));
+        assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[微信123]"));
+        assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[]"));
+        assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("交作业[打call]"));
         assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("赞 👍"));
 
         watch.setEnabled(1L, 10L, true);
         post(9801L, 2L, "   👏🔥❤️   ");
         post(9802L, 2L, "？？？");
+        post(9804L, 2L, "[打call]");
         db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=10", past());
 
         var sentToModel = new AtomicReference<String>("");
@@ -1613,12 +1621,18 @@ class CommentWatchTest {
             provider.worker().review();
         }
         assertFalse(sentToModel.get().contains("👏"), "Pure emoji comment should bypass LLM directly into MANUAL/CHAT");
+        assertFalse(sentToModel.get().contains("打call"), "Pure allowlisted bracket emote should bypass LLM directly into MANUAL/CHAT");
         assertTrue(sentToModel.get().contains("？？？"), "Pure question marks must still be classified as QUESTION");
 
         var emojiItem = item(9801L);
         assertEquals("MANUAL", emojiItem.category());
         assertEquals("CHAT", emojiItem.primaryReason());
         assertNull(emojiItem.draft());
+
+        var bracketEmoteItem = item(9804L);
+        assertEquals("MANUAL", bracketEmoteItem.category());
+        assertEquals("CHAT", bracketEmoteItem.primaryReason());
+        assertNull(bracketEmoteItem.draft());
 
         var qItem = item(9802L);
         assertEquals("MANUAL", qItem.category());
@@ -1628,6 +1642,35 @@ class CommentWatchTest {
         post(9803L, 2L, "🌸✨");
         processPending();
         assertEquals("CHAT", item(9803L).primaryReason());
+    }
+
+    @Test
+    void modelStripsSingleTrailingChinesePeriodAndRejectsLonePeriod() throws Exception {
+        assertEquals("好吃就值了", CommentWatchGuard.stripTrailingChinesePeriod("好吃就值了。"));
+        assertEquals("", CommentWatchGuard.stripTrailingChinesePeriod("。"));
+        assertEquals("好吃！", CommentWatchGuard.stripTrailingChinesePeriod("好吃！"));
+        assertEquals("好吃～", CommentWatchGuard.stripTrailingChinesePeriod("好吃～"));
+        assertEquals("好吃……", CommentWatchGuard.stripTrailingChinesePeriod("好吃……"));
+        assertEquals("好吃。。", CommentWatchGuard.stripTrailingChinesePeriod("好吃。。"));
+
+        watch.setEnabled(1L, 10L, true);
+        post(9811L, 2L, "讲得很清楚");
+        post(9812L, 2L, "画面很棒");
+        db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=10", past());
+
+        try (var provider = modelStub("""
+            {"items":[{"index":1,"type":"REPLY","draft":"清楚就好。"},{"index":2,"type":"REPLY","draft":"。"}]}
+            """, () -> {}, new AtomicReference<>())) {
+            provider.worker().review();
+        }
+        var trimmed = item(9811L);
+        assertEquals("SUGGESTED", trimmed.category());
+        assertEquals("清楚就好", trimmed.draft());
+
+        var lonePeriod = item(9812L);
+        assertEquals("MANUAL", lonePeriod.category());
+        assertEquals("UNDECIDED", lonePeriod.primaryReason());
+        assertNull(lonePeriod.draft());
     }
 
     @Test

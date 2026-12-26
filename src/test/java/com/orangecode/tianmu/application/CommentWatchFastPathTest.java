@@ -208,6 +208,7 @@ class CommentWatchFastPathTest {
         for (String notSymbolChat : List.of(
             "❓", "❔", "⁉️", "👎", "💩", "🤮", "🤢", "👿", "💢", "🔪", "🤨", "🤔",
             "👍⁇", "👍؟", "👍⸮", "🤷‍♂️", "🤦‍♂️", "🙃", "😏", "😑", "🧐", "😕", "⚠",
+            "[doge]", "[吐]", "[抠鼻]", "[问号]", "[翻白眼]", "[无语]", "[微笑]", "[微信123]", "[]", "交作业[打call]",
             "...", "……", "。。。", "!!!", "$$$", "¥¥¥", "①②③", "\u0001", "\u007F", "\u0085", "\u3164", "\u2800")) {
             assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly(notSymbolChat), "Must NOT be symbol-only CHAT: " + notSymbolChat);
         }
@@ -216,6 +217,15 @@ class CommentWatchFastPathTest {
         }
         assertTrue(CommentWatchGuard.isSymbolOrEmojiOnly("   👏🔥❤️   "));
         assertTrue(CommentWatchGuard.isSymbolOrEmojiOnly("┏┓┏┓"));
+        assertTrue(CommentWatchGuard.isSymbolOrEmojiOnly("[打call]"));
+        assertTrue(CommentWatchGuard.isSymbolOrEmojiOnly("[打call][点赞] 👏"));
+        assertTrue(CommentWatchGuard.isSymbolOrEmojiOnly("[OK]"));
+        assertEquals("好吃就值了", CommentWatchGuard.stripTrailingChinesePeriod("好吃就值了。"));
+        assertEquals("好吃！", CommentWatchGuard.stripTrailingChinesePeriod("好吃！"));
+        assertEquals("好吃～", CommentWatchGuard.stripTrailingChinesePeriod("好吃～"));
+        assertEquals("好吃……", CommentWatchGuard.stripTrailingChinesePeriod("好吃……"));
+        assertEquals("好吃。。", CommentWatchGuard.stripTrailingChinesePeriod("好吃。。"));
+        assertEquals("", CommentWatchGuard.stripTrailingChinesePeriod("。"));
     }
 
     @Test

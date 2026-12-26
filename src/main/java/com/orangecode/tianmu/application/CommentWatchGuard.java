@@ -1256,8 +1256,25 @@ final class CommentWatchGuard {
         return collapsed.substring(0, end);
     }
 
+    private static final Set<String> SAFE_PURE_BRACKET_EMOTES = Set.of(
+        "打call", "点赞", "赞", "支持", "鼓掌", "比心", "星星眼", "加油",
+        "ok", "耶", "抱拳", "玫瑰", "爱心", "妙啊", "开心", "惊喜",
+        "呲牙", "哈哈", "干杯", "花花", "给心心",
+        "热词系列_好耶", "热词系列_妙啊", "热词系列_赞");
+
+    static String stripTrailingChinesePeriod(String draft) {
+        if (draft == null) {
+            return "";
+        }
+        String trimmed = draft.strip();
+        if (trimmed.endsWith("。") && !trimmed.endsWith("。。")) {
+            return trimmed.substring(0, trimmed.length() - 1).strip();
+        }
+        return trimmed;
+    }
+
     /**
-     * Returns true when non-blank text contains at least one non-hostile symbol/emoji code point
+     * Returns true when non-blank text contains only non-hostile symbols, emojis, or allowlisted bracket emotes
      * and contains no letters, digits, question marks/emojis, hostile emojis, currency, or enclosed numbers.
      */
     static boolean isSymbolOrEmojiOnly(String content) {
@@ -1270,6 +1287,20 @@ final class CommentWatchGuard {
         boolean hasSymbol = false;
         for (int i = 0; i < content.length(); ) {
             int cp = content.codePointAt(i);
+            if (cp == '[') {
+                int close = content.indexOf(']', i + 1);
+                if (close < 0 || close - i - 1 > 16) {
+                    return false;
+                }
+                String token = WHITESPACE.matcher(content.substring(i + 1, close))
+                    .replaceAll("").toLowerCase(Locale.ROOT);
+                if (token.isEmpty() || !SAFE_PURE_BRACKET_EMOTES.contains(token)) {
+                    return false;
+                }
+                hasSymbol = true;
+                i = close + 1;
+                continue;
+            }
             i += Character.charCount(cp);
             if (Character.isLetterOrDigit(cp)) {
                 return false;
