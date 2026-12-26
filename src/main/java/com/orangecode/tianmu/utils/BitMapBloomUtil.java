@@ -13,7 +13,7 @@ public class BitMapBloomUtil {
     /**
      * 判断是否存在
      */
-    public static boolean contains(String vid) {
+    public static synchronized boolean contains(String vid) {
         return bloomFilter.contains(vid);
     }
 

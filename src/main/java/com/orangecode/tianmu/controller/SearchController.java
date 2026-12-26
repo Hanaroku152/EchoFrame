@@ -1,6 +1,7 @@
 package com.orangecode.tianmu.controller;
 
-import java.util.ArrayList;
+import java.util.Map;
+import java.util.Set;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -22,6 +23,7 @@ import org.springframework.data.elasticsearch.core.mapping.IndexCoordinates;
 import org.springframework.data.elasticsearch.core.query.Criteria;
 import org.springframework.data.elasticsearch.core.query.CriteriaQuery;
 import org.springframework.data.elasticsearch.core.query.Query;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -35,24 +37,8 @@ public class SearchController {
     @Resource
     private com.orangecode.tianmu.application.VideoLookup videoLookup;
 
-
-//    @GetMapping("/api/search/user")
-//    public BaseResponse<List<SearchUserListResponse>> searchUser(@NotEmpty(message = "关键字不能为空") @RequestParam String keyword) {
-//        // 1. 创建Criteria查询（最稳定的方式）
-//        Criteria criteria = new Criteria("nickname").matches(keyword);
-//        Query searchQuery = new CriteriaQuery(criteria);
-//
-//        // 2. 执行搜索
-//        SearchHits<UserEs> searchHits = elasticsearchTemplate.search(searchQuery, UserEs.class, IndexCoordinates.of(UserConstant.USER_ES_INDEX));
-//
-//        // 3. 处理结果
-//        List<SearchUserListResponse> userListResponses = searchHits.stream().map(SearchHit::getContent).map(this::convertUserToResponse).collect(Collectors.toList());
-//
-//        return ResultUtils.success(userListResponses);
-//
-//
-//    }
-
+    @Resource
+    private NamedParameterJdbcTemplate db;
 
     @GetMapping("/search/user")
     public BaseResponse<List<SearchUserListResponse>> searchUser(@NotNull(message = "关键字不能为空") @RequestParam String keyword) {
@@ -65,14 +51,12 @@ public class SearchController {
 
 
         // 3. 处理结果
-        List<SearchUserListResponse> userListResponses = new ArrayList<>();
-        for (SearchHit<UserEs> searchHit : searchHits) {
-            UserEs userEs = searchHit.getContent();
-            SearchUserListResponse response = convertUserToResponse(userEs);
-            userListResponses.add(response);
-        }
-
-        return ResultUtils.success(userListResponses);
+        var candidates = searchHits.stream().map(SearchHit::getContent).toList();
+        if (candidates.isEmpty()) return ResultUtils.success(List.of());
+        var visible = Set.copyOf(db.queryForList("SELECT user_id FROM `user` WHERE is_delete=0 AND user_id IN (:ids)",
+                Map.of("ids", candidates.stream().map(UserEs::getId).toList()), Long.class));
+        return ResultUtils.success(candidates.stream().filter(user -> visible.contains(user.getId()))
+                .map(this::convertUserToResponse).toList());
 
 
     }

@@ -1,471 +1,184 @@
 package com.orangecode.tianmu.client;
 
-
-import java.util.*;
-import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
-
 import com.alibaba.otter.canal.client.CanalConnector;
 import com.alibaba.otter.canal.protocol.CanalEntry;
 import com.alibaba.otter.canal.protocol.Message;
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.orangecode.tianmu.agentbridge.FeedbackVectorWork;
 import com.orangecode.tianmu.constants.VideoConstant;
-import com.orangecode.tianmu.esdao.UserEsDao;
-import com.orangecode.tianmu.esdao.VideoEsDao;
-import com.orangecode.tianmu.model.es.UserEs;
-import com.orangecode.tianmu.model.es.VideoEs;
-
-import cn.hutool.core.date.DateUtil;
-import jakarta.annotation.Resource;
-import lombok.AllArgsConstructor;
+import jakarta.annotation.PreDestroy;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
 
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+
+import static com.alibaba.otter.canal.protocol.CanalEntry.EventType.*;
+
 @Component
-@AllArgsConstructor
+@RequiredArgsConstructor
 @Slf4j
 public class CanalClient implements CommandLineRunner {
+    private final CanalConnector connector;
+    private final SearchIndexSync index;
+    private final StringRedisTemplate redis;
+    private final ObjectProvider<FeedbackVectorWork> vectorWork;
 
-    @Resource
-    private CanalConnector canalConnector;
+    @Value("${canal.filter}")
+    private String filter;
+    private Thread worker;
 
-    @Resource
-    private UserEsDao userEsDao;
-
-    @Resource
-    private VideoEsDao videoEsDao;
-
-    @Resource
-    private StringRedisTemplate stringRedisTemplate;
-
-    @Resource
-    private org.springframework.beans.factory.ObjectProvider<com.orangecode.tianmu.agentbridge.FeedbackVectorWork> vectorWork;
-
-
-    private static final int MAX_RETRY_TIMES = 5; // 发生错误后最大重试次数
-
-    private static final long INITIAL_RETRY_DELAY = 1000; // 初始重试延迟1秒
-
-    private static final long MAX_RETRY_DELAY = 60000; // 最大重试延迟60秒
-
-    private static final long HEARTBEAT_INTERVAL = 30000; // 30秒发送一次心跳
-
-    private static final long IDLE_CHECK_INTERVAL = 5000; // 5秒检查一次空闲状态
-    // 需要监听的表名集合
-    private static final Set<String> MONITOR_TABLES = Set.of("user", "video", "video_stats", "user_stats", "bullet", "comment");
+    private static final Set<String> TABLES = Set.of("user", "video", "video_stats", "user_stats", "bullet", "comment");
 
     @Override
     public void run(String... args) {
-        new Thread(this::process).start();
+        // Finish the snapshot before consuming changes, so it cannot overwrite a newer event.
+        index.reconcile();
+        worker = new Thread(this::process, "canal-sync");
+        worker.start();
     }
 
+    @PreDestroy
+    void stop() {
+        if (worker != null) worker.interrupt();
+    }
 
     private void process() {
-        int batchSize = 1000;
-        int retryTimes = 0;
-        long retryDelay = INITIAL_RETRY_DELAY;
-        long lastActiveTime = System.currentTimeMillis();
-
-        while (true) {
+        int failures = 0;
+        boolean reconnect = false;
+        while (!Thread.currentThread().isInterrupted()) {
             try {
-                // 检查连接状态
-                if (!canalConnector.checkValid()) {
-                    reconnectCanal();
-                    retryTimes = 0;
-                    retryDelay = INITIAL_RETRY_DELAY;
-                    lastActiveTime = System.currentTimeMillis();
+                if (reconnect || !connector.checkValid()) {
+                    connector.disconnect();
+                    connector.connect();
+                    connector.subscribe(filter);
+                    connector.rollback();
+                    reconnect = false;
                 }
-
-                // 检查是否需要发送心跳
-                long currentTime = System.currentTimeMillis();
-                if (currentTime - lastActiveTime > HEARTBEAT_INTERVAL) {
-                    sendHeartbeat();
-                    lastActiveTime = currentTime;
+                Message message = connector.getWithoutAck(1000);
+                if (message.getId() == -1) {
+                    Thread.sleep(5000);
                     continue;
                 }
-
-                Message message = canalConnector.getWithoutAck(batchSize);
-                long batchId = message.getId();
-                int size = message.getEntries().size();
-
-                if (batchId == -1 || size == 0) {
-                    // 没有数据时短暂休眠，避免CPU空转
-                    Thread.sleep(IDLE_CHECK_INTERVAL);
-                    continue;
-                }
-
-                lastActiveTime = System.currentTimeMillis(); // 更新最后活跃时间
-
-                try {
-                    handleMessage(message.getEntries());
-                    canalConnector.ack(batchId);
-                    retryTimes = 0;
-                    retryDelay = INITIAL_RETRY_DELAY;
-                } catch (Exception e) {
-                    log.error("处理消息内容出错，尝试回滚", e);
-                    safeRollback(batchId);
-                    throw e;
-                }
-
+                processBatch(message);
+                failures = 0;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             } catch (Exception e) {
-                log.error("处理canal消息出错", e);
-
-                if (retryTimes++ >= MAX_RETRY_TIMES) {
-                    log.error("达到最大重试次数{}，等待后重新尝试", MAX_RETRY_TIMES);
-                    retryTimes = 0;
-                    try {
-                        Thread.sleep(MAX_RETRY_DELAY);
-                    } catch (InterruptedException ex) {
-                        Thread.currentThread().interrupt();
-                    }
-                    continue;
+                reconnect = true;
+                failures++;
+                int delay = Math.min(60, 1 << Math.min(failures, 6));
+                if (failures >= 5) {
+                    log.error("Canal 同步连续失败 {} 次，暂停确认，{} 秒后重试", failures, delay, e);
+                } else {
+                    log.warn("Canal 同步失败，{} 秒后重试", delay, e);
                 }
-
-                long sleepTime = Math.min(retryDelay * 2, MAX_RETRY_DELAY);
-                log.warn("{}秒后尝试第{}次重连...", sleepTime / 1000, retryTimes);
                 try {
-                    Thread.sleep(sleepTime);
-                } catch (InterruptedException ex) {
+                    Thread.sleep(delay * 1000L);
+                } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                 }
-                retryDelay = sleepTime;
             }
         }
     }
 
-
-    /**
-     * 发送心跳保持连接
-     */
-    private void sendHeartbeat() {
+    void processBatch(Message message) {
+        long id = message.getId();
         try {
-            // 发送空ack作为心跳
-            canalConnector.ack(-1);
-            log.debug("发送心跳保持连接");
-        } catch (Exception e) {
-            log.error("发送心跳失败", e);
+            if (message.getEntries().isEmpty()) {
+                throw new IllegalStateException("Canal 批次没有已解码的事件");
+            }
+            handleMessage(message.getEntries());
+            connector.ack(id);
+        } catch (RuntimeException failure) {
             try {
-                if (canalConnector.checkValid()) {
-                    canalConnector.disconnect();
-                }
-            } catch (Exception ex) {
-                log.error("断开连接出错", ex);
+                connector.rollback(id);
+            } catch (RuntimeException rollbackFailure) {
+                failure.addSuppressed(rollbackFailure);
             }
+            throw new IllegalStateException("Canal 批次处理失败，等待重放 batchId=" + id, failure);
         }
     }
-
-    private void reconnectCanal() {
-        try {
-            canalConnector.disconnect();
-            canalConnector.connect();
-            canalConnector.subscribe();
-            log.info("成功重新连接到Canal服务器");
-        } catch (Exception e) {
-            log.error("连接Canal服务器失败", e);
-            throw e;
-        }
-    }
-
-    private void safeRollback(long batchId) {
-        try {
-            canalConnector.rollback(batchId);
-        } catch (Exception ex) {
-            log.error("回滚canal消息出错", ex);
-            try {
-                if (canalConnector.checkValid()) {
-                    canalConnector.disconnect();
-                }
-            } catch (Exception e) {
-                log.error("断开连接出错", e);
-            }
-        }
-    }
-
 
     private void handleMessage(List<CanalEntry.Entry> entries) {
-        Map<String,List<CanalEntry.Column>> latestStats=new LinkedHashMap<>();
-        for (CanalEntry.Entry entry : entries) {
-            if (entry.getEntryType() == CanalEntry.EntryType.TRANSACTIONBEGIN || entry.getEntryType() == CanalEntry.EntryType.TRANSACTIONEND) {
-                continue;
-            }
-
-            CanalEntry.RowChange rowChange;
+        var latestStats = new LinkedHashMap<String, List<CanalEntry.Column>>();
+        for (var entry : entries) {
+            String table = entry.getHeader().getTableName();
+            if (entry.getEntryType() != CanalEntry.EntryType.ROWDATA || !TABLES.contains(table)) continue;
+            CanalEntry.RowChange change;
             try {
-                rowChange = CanalEntry.RowChange.parseFrom(entry.getStoreValue());
-            } catch (Exception e) {
-                throw new RuntimeException("解析binlog事件错误", e);
+                change = CanalEntry.RowChange.parseFrom(entry.getStoreValue());
+            } catch (InvalidProtocolBufferException e) {
+                throw new IllegalStateException("解析 binlog 事件失败", e);
             }
 
-            String tableName = entry.getHeader().getTableName();
-
-            // 只处理我们关心的表
-            if (!MONITOR_TABLES.contains(tableName)) {
-                continue;
-            }
-
-            log.debug("表名：{}", tableName);
-            CanalEntry.EventType eventType = rowChange.getEventType();
-            String schemaName = entry.getHeader().getSchemaName();
-            // Coalesce display statistics only inside this already-fetched batch. Content and
-            // deletion events remain ordered barriers, so stale stats cannot follow a video deletion.
-            if (tableName.equals("video") || (tableName.equals("video_stats") && eventType != CanalEntry.EventType.UPDATE))
+            var type = change.getEventType();
+            if (table.equals("video") || (table.equals("video_stats") && type != UPDATE)) {
                 flushStats(latestStats);
-
-            log.debug("======> binlog[{}:{}], name[{},{}], eventType: {}", entry.getHeader().getLogfileName(), entry.getHeader().getLogfileOffset(), schemaName, tableName, eventType);
-
-
-            for (CanalEntry.RowData rowData : rowChange.getRowDatasList()) {
-                if (tableName.equals("video_stats") && eventType == CanalEntry.EventType.UPDATE) {
-                    String video=rowData.getAfterColumnsList().stream().filter(c->c.getName().equals("video_id")).findFirst().orElseThrow().getValue();
-                    latestStats.put(schemaName+":"+video,rowData.getAfterColumnsList());
+            }
+            for (var row : change.getRowDatasList()) {
+                if (type != INSERT && type != UPDATE && type != DELETE) {
+                    throw new IllegalStateException("未知 Canal 事件类型 " + type);
+                }
+                boolean deleted = type == DELETE;
+                var columns = deleted ? row.getBeforeColumnsList() : row.getAfterColumnsList();
+                if (table.equals("user") || table.equals("user_stats")) {
+                    boolean user = table.equals("user");
+                    boolean authorChanged = user && (type != UPDATE || columns.stream().anyMatch(c ->
+                            c.getUpdated() && (c.getName().equals("nickname") || c.getName().equals("is_delete"))));
+                    index.user(id(columns, "user_id"), user && deleted, authorChanged);
                     continue;
                 }
-                // Persist before ACK; failure rolls the Canal batch back for redelivery.
-                if(Set.of("bullet","comment","video").contains(tableName)){
-                    var work=vectorWork.getIfAvailable();
-                    if(work!=null){
-                        var columns=rowChange.getEventType()==CanalEntry.EventType.DELETE?rowData.getBeforeColumnsList():rowData.getAfterColumnsList();
-                        columns.stream().filter(c->c.getName().equals("video_id")).findFirst().ifPresent(c->work.changed(Long.parseLong(c.getValue())));
-                    }
+                long videoId = id(columns, "video_id");
+                if (table.equals("video_stats")) {
+                    if (type == UPDATE) latestStats.put(entry.getHeader().getSchemaName() + ":" + videoId, columns);
+                    else index.video(videoId, false);
+                    continue;
                 }
-                switch (rowChange.getEventType()) {
-                    case INSERT -> handleInsert(rowData.getAfterColumnsList(), tableName);
-                    case UPDATE -> handleUpdate(rowData.getAfterColumnsList(), tableName);
-                    case DELETE -> handleDelete(rowData.getBeforeColumnsList(), tableName);
-                    default -> throw new IllegalStateException("Unknown event type: " + rowChange.getEventType());
-                }
+
+                var work = vectorWork.getIfAvailable();
+                if (work != null) work.changed(videoId);
+                if (table.equals("video")) index.video(videoId, deleted);
             }
         }
         flushStats(latestStats);
     }
 
-    private void flushStats(Map<String,List<CanalEntry.Column>> latestStats) {
-        for (var columns : latestStats.values()) handleUpdate(columns,"video_stats");
+    private static long id(List<CanalEntry.Column> columns, String key) {
+        return columns.stream().filter(c -> c.getName().equals(key))
+                .mapToLong(c -> Long.parseLong(c.getValue())).findFirst().orElseThrow();
+    }
+
+    // A concurrent invalidation must not leave a hash containing only counters.
+    static final DefaultRedisScript<Long> UPDATE_COUNTS = new DefaultRedisScript<>("""
+            if redis.call('HEXISTS', KEYS[1], 'sourceVersion') == 0 then return 0 end
+            redis.call('HSET', KEYS[1], unpack(ARGV, 2))
+            return redis.call('EXPIRE', KEYS[1], ARGV[1])
+            """, Long.class);
+
+    private void flushStats(Map<String, List<CanalEntry.Column>> latestStats) {
+        for (var columns : latestStats.values()) {
+            long videoId = id(columns, "video_id");
+            index.video(videoId, false);
+            String key = "videoDetails:" + videoId;
+            var args = new ArrayList<String>();
+            args.add(Long.toString(TimeUnit.DAYS.toSeconds(VideoConstant.VIDEO_DETAIL_DAYS)));
+            for (var column : columns) {
+                switch (column.getName()) {
+                    case "view_count", "bullet_count", "like_count", "coin_count", "favorite_count", "comment_count" -> {
+                        args.add(column.getName().replace("_count", "Count"));
+                        args.add(column.getValue());
+                    }
+                }
+            }
+            if (args.size() > 1) redis.execute(UPDATE_COUNTS, List.of(key), args.toArray());
+        }
         latestStats.clear();
     }
-
-
-    private void handleInsert(List<CanalEntry.Column> columns, String tableName) {
-        Map<String, String> map = new HashMap<>();
-        for (CanalEntry.Column column : columns) {
-            map.put(column.getName(), column.getValue());
-        }
-        log.debug("表名：{}，数据：{}", tableName, map);
-        switch (tableName) {
-            case "user" -> insertUserToEs(map);
-            case "video" -> insertVideoToEs(map);
-        }
-    }
-
-
-    private void insertUserToEs(Map<String, String> map) {
-        try {
-            UserEs userEs = new UserEs();
-            userEs.setId(Long.valueOf(map.get("user_id")));
-            userEs.setNickname(map.get("nickname"));
-            userEs.setAvatar(map.get("avatar"));
-            userEs.setDescription(map.get("description"));
-            userEs.setFollowers(0);
-            userEs.setVideoCount(0);
-            UserEs save = userEsDao.save(userEs);
-            log.info("ES 插入用户成功: {}", save);
-        } catch (Exception e) {
-            log.error("ES 插入失败: ", e);
-        }
-    }
-
-
-    private void insertVideoToEs(Map<String, String> map) {
-        try {
-            VideoEs videoEs = populateVideoEs(map);
-            videoEs.setBulletCount(0);
-            videoEs.setViewCount(0);
-            VideoEs save = videoEsDao.save(videoEs);
-            log.info("ES 插入视频成功: {}", save);
-        } catch (Exception e) {
-            log.error("ES 插入失败: ", e);
-        }
-    }
-
-    private void handleUpdate(List<CanalEntry.Column> columns, String tableName) {
-        Map<String, String> map = new HashMap<>();
-        for (CanalEntry.Column column : columns) {
-            map.put(column.getName(), column.getValue());
-        }
-        log.debug("表名：{}，数据：{}", tableName, map);
-        switch (tableName) {
-            case "user" -> updateUser(map);
-            case "video" -> updateVideo(map);
-            case "user_stats" -> updateUserStats(map);
-            case "video_stats" -> updateVideoStats(map);
-        }
-    }
-
-
-
-
-    private void updateVideo(Map<String, String> map) {
-        try {
-            VideoEs videoEs = populateVideoEs(map);
-            VideoEs save = videoEsDao.save(videoEs);
-            log.info("ES 更新视频成功: {}", save);
-        } catch (Exception e) {
-            log.error("ES 更新视频失败: ", e);
-        }
-    }
-
-
-    private VideoEs populateVideoEs(Map<String, String> map) {
-        VideoEs videoEs = new VideoEs();
-        videoEs.setId(Long.valueOf(map.get("video_id")));
-        videoEs.setCoverUrl(map.get("cover_url"));
-        videoEs.setCreateTime(DateUtil.parse(map.get("create_time")));
-        videoEs.setDuration(Double.valueOf(map.get("duration")));
-        videoEs.setFileUrl(map.get("file_url"));
-        videoEs.setNickName(map.get("nickname"));
-        videoEs.setTitle(map.get("title"));
-        videoEs.setUserId(Long.valueOf(map.get("user_id")));
-        return videoEs;
-    }
-
-
-
-    private void updateUser(Map<String, String> map) {
-        try {
-            UserEs userEs = new UserEs();
-            userEs.setId(Long.valueOf(map.get("user_id")));
-            userEs.setNickname(map.get("nickname"));
-            userEs.setAvatar(map.get("avatar"));
-            userEs.setDescription(map.get("description"));
-            UserEs save = userEsDao.save(userEs);
-            log.info("ES 更新用户成功: {}", save);
-        } catch (Exception e) {
-            log.error("ES 更新失败: ", e);
-        }
-    }
-
-
-
-
-
-    private void updateVideoStats(Map<String, String> map) {
-        updateVideoToEs(map);
-        updateVideoToRedis(map);
-    }
-
-
-    private void updateVideoToRedis(Map<String, String> map) {
-        try {
-            String cacheKey = "videoDetails:" + map.get("video_id");
-            if (stringRedisTemplate.hasKey(cacheKey)) {
-                Map<String, String> videoDetails = stringRedisTemplate.opsForHash().entries(cacheKey).entrySet().stream().collect(Collectors.toMap(e -> e.getKey().toString(), e -> e.getValue().toString(), (a, b) -> b, HashMap::new));
-                String viewCount = map.get("view_count");
-                String bulletCount = map.get("bullet_count");
-                String likeCount = map.get("like_count");
-                String coinCount = map.get("coin_count");
-                String favoriteCount = map.get("favorite_count");
-                String commentCount = map.get("comment_count");
-                videoDetails.put("viewCount", viewCount);
-                videoDetails.put("bulletCount", bulletCount);
-                videoDetails.put("likeCount", likeCount);
-                videoDetails.put("coinCount", coinCount);
-                videoDetails.put("favoriteCount", favoriteCount);
-                videoDetails.put("commentCount", commentCount);
-                stringRedisTemplate.opsForHash().putAll(cacheKey, videoDetails);
-                stringRedisTemplate.expire(cacheKey, VideoConstant.VIDEO_DETAIL_DAYS, TimeUnit.DAYS);
-            }
-
-            log.debug("Redis 更新视频详情成功");
-        } catch (Exception e) {
-            log.error("Redis 更新视频详情失败", e);
-            throw new IllegalStateException("Video statistics cache update failed", e);
-        }
-    }
-
-    private void updateVideoToEs(Map<String, String> map) {
-        try {
-            Long videoId = Long.valueOf(map.get("video_id"));
-            Integer viewCount = Integer.valueOf(map.get("view_count"));
-            Integer bulletCount = Integer.valueOf(map.get("bullet_count"));
-
-            // 1. 先从 ES 查出完整文档
-            Optional<VideoEs> optional = videoEsDao.findById(videoId);
-            if (optional.isEmpty()) {
-                log.warn("未找到 videoId={} 的文档，跳过更新", videoId);
-                return;
-            }
-
-            VideoEs videoEs = optional.get();
-            // 2. 只更新关心的字段
-            videoEs.setViewCount(viewCount);
-            videoEs.setBulletCount(bulletCount);
-
-            // 3. 再保存回去
-            VideoEs saved = videoEsDao.save(videoEs);
-            log.debug("ES 局部更新视频统计成功: {}", saved);
-        } catch (Exception e) {
-            log.error("ES 更新视频统计失败", e);
-            throw new IllegalStateException("Video statistics index update failed", e);
-        }
-    }
-
-
-
-    private void updateUserStats(Map<String, String> map) {
-        try {
-            Long userId = Long.valueOf(map.get("user_id"));
-            Integer followers = Integer.valueOf(map.get("followers"));
-            Integer videoCount = Integer.valueOf(map.get("video_count"));
-
-            Optional<UserEs> optional = userEsDao.findById(userId);
-            if (optional.isEmpty()) {
-                log.warn("未找到 userId={} 的文档，跳过更新", userId);
-                return;
-            }
-
-            UserEs userEs = optional.get();
-            userEs.setFollowers(followers);
-            userEs.setVideoCount(videoCount);
-
-            UserEs saved = userEsDao.save(userEs);
-            log.info("ES 局部更新用户统计成功: {}", saved);
-        } catch (Exception e) {
-            log.error("ES 更新用户统计失败", e);
-        }
-    }
-
-
-    private void handleDelete(List<CanalEntry.Column> columns, String tableName) {
-        Map<String, String> map = new HashMap<>();
-        for (CanalEntry.Column column : columns) {
-            map.put(column.getName(), column.getValue());
-        }
-        switch (tableName) {
-            case "user" -> deleteUserToEs(map);
-            case "video" -> deleteVideoToEs(map);
-        }
-    }
-
-
-    private void deleteUserToEs(Map<String, String> map) {
-        try {
-            userEsDao.deleteById(Long.valueOf(map.get("user_id")));
-            log.info("ES 删除用户成功: {}", map.get("user_id"));
-        } catch (Exception e) {
-            log.error("ES 删除用户失败: ", e);
-        }
-    }
-
-    private void deleteVideoToEs(Map<String, String> map) {
-        try {
-            videoEsDao.deleteById(Long.valueOf(map.get("video_id")));
-            log.info("ES 删除视频成功: {}", map.get("video_id"));
-        } catch (Exception e) {
-            log.error("ES 删除视频成功: ", e);
-        }
-    }
-
-
-
 }
