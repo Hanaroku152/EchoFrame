@@ -69,7 +69,11 @@ public class AgentRuntime {
                 return;
             }
             if (skipped(result)) return;
-            if (data.containsKey("input_validation")) argumentCorrections++;
+            if (data.containsKey("input_validation")) {
+                argumentCorrections++;
+                return;
+            }
+            if (result.terminalClarification() != null) return;
             consecutiveFailures = nextAttempt(call.name());
             failingTool = call.name();
         }
@@ -316,13 +320,16 @@ public class AgentRuntime {
     private boolean executeBatch(RunState run, ModelContext context, List<ToolCall> requested, Progress progress,
             Predicate<List<ToolResult>> settle) {
         return harness.stage(run,"agent.tool.batch",null,null,Map.of("tool.batch_count",requested.size()),()->{
-            try { tools.checkBatch(requested,run); }
-            catch(ToolDispatcher.BatchAdmissionRejected | ToolDispatcher.BatchInputRejected rejected) {
-                // No hooks or handlers have run. Pair every native call before asking the model to replan.
+            if (requested.stream().anyMatch(c -> c.providerCallId()!=null || c.providerGroupId()!=null)) {
                 String group=requested.get(0).providerGroupId();
                 if(group==null || group.isBlank() || requested.stream().anyMatch(c->c.providerCallId()==null || c.providerCallId().isBlank() || !group.equals(c.providerGroupId()))
                         || requested.stream().map(ToolCall::providerCallId).distinct().count()!=requested.size())
                     throw new AgentException("INVALID_DECISION","Invalid native batch identities");
+            }
+            try { tools.checkBatch(requested,run); }
+            catch(ToolDispatcher.BatchAdmissionRejected | ToolDispatcher.BatchInputRejected rejected) {
+                // No hooks or handlers have run. Pair every native call before asking the model to replan.
+                if (requested.get(0).providerGroupId()==null) throw new AgentException("INVALID_DECISION","Invalid native batch identities");
                 if(requested.stream().anyMatch(c->context.availableTools().stream().noneMatch(t->t.name().equals(c.name()))))
                     throw new AgentException("TOOL_NOT_AVAILABLE","Tool is outside the exposed set");
                 run.checkpoint();
@@ -495,16 +502,15 @@ public class AgentRuntime {
                 ToolResult raw;
                 if(dispatched instanceof ToolDispatcher.ValidationRejected rejected) {
                     run.checkpoint();
-                    int failure = progress.nextAttempt(actual.name());
-                    if(progress.argumentCorrections>=2 || failure>=harness.policy(run).consecutiveToolFailures()) {
+                    int correction = progress.argumentCorrections + 1;
+                    if(progress.argumentCorrections>=2 || correction>=harness.policy(run).consecutiveToolFailures()) {
                         toolStopped(run.id.toString(),name,"","TOOL_FAILURE_LIMIT",progress.argumentCorrections);
                         throw new AgentException("TOOL_FAILURE_LIMIT","Tool argument correction limit reached");
                     }
-                    int correction = progress.argumentCorrections + 1;
                     toolCorrected(run.id.toString(),name,"",correction);
                     TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(),Map.of("tool.validation_issue_count",rejected.validation().issues().size(),
                             "tool.argument_correction",correction));
-                    raw=new ToolResult(actual.name(),Map.of("error_code","INVALID_ARGUMENTS","retryable",true,"attempt",failure,
+                    raw=new ToolResult(actual.name(),Map.of("error_code","INVALID_ARGUMENTS","retryable",true,"attempt",correction,
                             "input_validation",Map.of("phase","BEFORE_HANDLER","handler_executed",false,
                                     "issues",rejected.validation().issues().stream().map(issue->Map.of("path",issue.path(),"code",issue.code().name(),"hint",issue.code().hint())).toList(),
                                     "issues_truncated",rejected.validation().truncated())),null);
