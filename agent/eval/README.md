@@ -4,6 +4,8 @@
 
 ## 文件
 
+- [Harness E2–E4 重构实验](baselines/harness-e234.md)、[指标汇总](baselines/harness-e234.json)和[逐轮崩溃数据](baselines/harness-e4.csv)记录满载重试、等待扫描和报告交付恢复的本地对照。
+
 - [Harness E0/E1 工具执行语义实验](baselines/harness-e01.md)与[逐条对照数据](baselines/harness-e01.csv)记录串并行决策、原生配对、恢复计数和报告交付的本地脚本验证。
 
 - `scenarios.json`：24条业务场景清单，均仍为 draft；不是已通过的真实模型问题集。

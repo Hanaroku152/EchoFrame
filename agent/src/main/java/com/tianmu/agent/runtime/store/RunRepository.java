@@ -12,9 +12,12 @@ public interface RunRepository extends ResourceScopeStore {
     }
     Created create(String message, AccessScope owner, UUID sessionId, String idempotencyKey, UUID replyToRunId, com.tianmu.agent.core.RequestContext context);
     default Created create(String message, AccessScope owner, UUID sessionId, String key, UUID reply, com.tianmu.agent.core.RequestContext context, com.tianmu.agent.model.RuntimeModelCatalog.Choice model) {
-        if(model!=null)throw new IllegalStateException("Repository must persist model selection");
-        return create(message,owner,sessionId,key,reply,context);
+        return create(message,owner,sessionId,key,reply,context,model,true);
     }
+    /** Resolve authorized duplicates before applying the local admission limit to new runs. */
+    Created create(String message, AccessScope owner, UUID sessionId, String key, UUID reply,
+                   com.tianmu.agent.core.RequestContext context, com.tianmu.agent.model.RuntimeModelCatalog.Choice model,
+                   boolean allowNew);
     RunState load(UUID id, AccessScope caller);
     default List<RunState> recoverQueued() { return List.of(); }
     default List<RunState> recoverWaiting() { return List.of(); }

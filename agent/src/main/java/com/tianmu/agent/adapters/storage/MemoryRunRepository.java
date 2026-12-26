@@ -29,7 +29,7 @@ public final class MemoryRunRepository implements RunRepository, ReportStore, Co
     private record Report(UUID runId, byte[] html,String evidenceId,Instant createdAt) {}
     private final Map<String, Report> reports = new HashMap<>();
     public synchronized Created create(String message, AccessScope owner, UUID session, String key, UUID reply, RequestContext context) {return create(message,owner,session,key,reply,context,null);}
-    public synchronized Created create(String message, AccessScope owner, UUID session, String key, UUID reply, RequestContext context, com.tianmu.agent.model.RuntimeModelCatalog.Choice model) {
+    public synchronized Created create(String message, AccessScope owner, UUID session, String key, UUID reply, RequestContext context, com.tianmu.agent.model.RuntimeModelCatalog.Choice model, boolean allowNew) {
         String query = RequestMessages.execution(message, context);
         runs.values().removeIf(r -> r.createdAt.isBefore(Instant.now().minusSeconds(3600)) && AgentTypes.terminal(r.snapshot().status()));
         keys.values().removeIf(id -> !runs.containsKey(id));
@@ -38,7 +38,6 @@ public final class MemoryRunRepository implements RunRepository, ReportStore, Co
         replyOrigins.keySet().retainAll(runs.keySet());
         focuses.keySet().removeIf(sid -> runs.values().stream().noneMatch(r->r.sessionId.equals(sid)));
         reports.values().removeIf(report -> !runs.containsKey(report.runId()));
-        if (runs.size() >= 200) throw new AgentException("CAPACITY_EXCEEDED", "Ephemeral run capacity reached");
         String identity = owner.tenantId() + ":" + owner.userId() + ":" + key;
         if (key != null && keys.containsKey(identity)) {
             RunState existing = load(keys.get(identity), owner);
@@ -46,6 +45,7 @@ public final class MemoryRunRepository implements RunRepository, ReportStore, Co
                 throw new AgentException("IDEMPOTENCY_CONFLICT", "Idempotency key has a different request");
             return new Created(existing, false);
         }
+        if (!allowNew || runs.size() >= 200) throw new AgentException("CAPACITY_EXCEEDED", "Ephemeral run capacity reached");
         if (reply != null && session == null) throw new AgentException("INVALID_REQUEST", "sessionId is required with replyToRunId");
         if (session != null) {
             UUID requested = session;
