@@ -37,12 +37,15 @@ class DeploymentContract(unittest.TestCase):
                 self.assertIn('COPY deploy/site/migrations/ ./deploy/site/migrations/', build)
                 self.assertIn('!deploy/site/business-schema.sql', allowed)
                 self.assertIn('!deploy/site/migrations/*.sql', allowed)
+                self.assertIn('!deploy/site/README.md', allowed)
+                self.assertIn('COPY deploy/site/README.md ./deploy/site/', build)
 
     def test_release_builds_bound_both_maven_and_forked_test_jvm(self):
         for name in ['Dockerfile', 'Dockerfile.business']:
             source = (ROOT / 'deploy' / name).read_text(encoding='utf-8')
             self.assertIn('ENV MAVEN_OPTS="-Xmx256m', source)
-            self.assertIn('ARG TEST_JVM_OPTIONS="-Xmx256m', source)
+            heap = 512 if name == 'Dockerfile' else 256
+            self.assertIn(f'ARG TEST_JVM_OPTIONS="-Xmx{heap}m', source)
             self.assertIn('"-DargLine=${TEST_JVM_OPTIONS}"', source)
 
     def setUp(self):

@@ -8,6 +8,7 @@ COPY pom.xml ./pom.xml
 COPY src ./src
 COPY contracts/video-content/ ./contracts/video-content/
 COPY deploy/site/business-schema.sql ./deploy/site/
+COPY deploy/site/README.md ./deploy/site/
 COPY deploy/site/migrations/ ./deploy/site/migrations/
 RUN --mount=type=cache,target=/root/.m2 mvn -B -ntp "-DargLine=${TEST_JVM_OPTIONS}" package
 
