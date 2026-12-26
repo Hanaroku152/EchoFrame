@@ -21,6 +21,9 @@ function read(config) {
   const data = typeof config.data === 'string' ? JSON.parse(config.data) : config.data || {}
   const keyword = String(params.keyword || '').trim()
   switch (url) {
+    case '/feedback/reactions/batch':
+      if (method !== 'post') throw new Error('只支持批量读取')
+      return data.itemIds.map(itemId => ({ source: data.source, itemId, likes: 0, liked: false }))
     case '/user/online': return { coinCount: visitor.coinCount }
     case '/user/info': return { ...visitor }
     case '/user/followers/list':
@@ -28,7 +31,6 @@ function read(config) {
     case '/category': return categories
     case '/category/list': return videos.filter(v => v.category === categories[Number(params.categoryId || data.categoryId) - 1]?.categoryName)
     case '/search/user': return visitor.nickname.includes(keyword) ? [visitor] : []
-    case '/searchAll':
     case '/search/video': return videos.filter(v => (v.title + v.tags + v.nickName).includes(keyword))
     case '/video/list': {
       if (Number(params.current) > 1) return []
@@ -45,7 +47,7 @@ function read(config) {
       if (!video) throw new Error('体验版未收录这条视频')
       return { videoDetailsResponse: { ...video }, tripleActionResponse: {}, videoRecommendListResponse: videos.filter(v => v !== video) }
     }
-    case '/video/comment/list': return []
+    case '/video/comment/list': return params.page ? { items: [], total: 0, page: 1 } : []
     case '/video/bullets/window': {
       const lines = params.videoId === '1001'
         ? ['这片天空的颜色好漂亮', '水面的倒影也在动', '像一幅画一样']

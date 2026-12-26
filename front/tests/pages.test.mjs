@@ -9,6 +9,14 @@ const fixture = name => JSON.parse(readFileSync(new URL('../src/pages/' + name +
 const cases = fixture('cases')
 const spans = fixture('spans')
 
+test('opening the demo danmaku panel can read reactions without enabling writes', () => {
+  const source = readFileSync(new URL('../src/pages/site.js', import.meta.url), 'utf8')
+  const read = new Function('visitor', 'catalog', source.split('export async function')[0].replace(/^import .*$/gm, '') + ';return read')({}, [])
+  const data = { source: 'DANMAKU', itemIds: ['2001', '2002'] }
+  assert.deepEqual(read({ url: '/feedback/reactions/batch', method: 'post', data }).map(x => x.itemId), data.itemIds)
+  assert.throws(() => read({ url: '/feedback/reactions', method: 'put', data }))
+})
+
 test('suggested prompts always have a playable recording, including follow-ups', () => {
   for (const previous of [undefined, ...Object.keys(cases)]) {
     for (const option of choices(previous, cases)) {

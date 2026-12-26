@@ -25,8 +25,9 @@ export const fetchVideoDetail = (userId, videoId, includeBullets = true) => {
 }
 
 // 点赞视频
-export const fetchLikeVideo = (userId, videoId) => {
+export const fetchLikeVideo = (userId, videoId, authToken) => {
     return request({
+        authToken,
         url: "/video/like",
         method: "POST",
         data: {
@@ -37,8 +38,9 @@ export const fetchLikeVideo = (userId, videoId) => {
 }
 
 // 取消点赞视频
-export const fetchLikeVideoCancel = (id, videoId) => {
+export const fetchLikeVideoCancel = (id, videoId, authToken) => {
     return request({
+        authToken,
         url: "/video/cancel/like",
         method: "POST",
         data: {
@@ -49,8 +51,9 @@ export const fetchLikeVideoCancel = (id, videoId) => {
 }
 
 // 收藏视频
-export const fetchCollectVideo = (userId, videoId) => {
+export const fetchCollectVideo = (userId, videoId, authToken) => {
     return request({
+        authToken,
         url: "/video/favorite",
         method: "POST",
         data: {
@@ -61,8 +64,9 @@ export const fetchCollectVideo = (userId, videoId) => {
 }
 
 // 取消收藏视频
-export const fetchCollectVideoCancel = (id, videoId) => {
+export const fetchCollectVideoCancel = (id, videoId, authToken) => {
     return request({
+        authToken,
         url: "/video/cancel/favorite",
         method: "POST",
         data: {
@@ -73,8 +77,9 @@ export const fetchCollectVideoCancel = (id, videoId) => {
 }
 
 // 投币视频
-export const fetchCoinVideo = (userId, videoId) => {
+export const fetchCoinVideo = (userId, videoId, authToken) => {
     return request({
+        authToken,
         url: "/video/coin",
         method: "POST",
         data: {
@@ -85,8 +90,9 @@ export const fetchCoinVideo = (userId, videoId) => {
 }
 
 // 一键三连
-export const fetchTripleVideo = (userId, videoId) => {
+export const fetchTripleVideo = (userId, videoId, authToken) => {
     return request({
+        authToken,
         url: "/video/triple/action",
         method: "POST",
         data: {
@@ -97,9 +103,10 @@ export const fetchTripleVideo = (userId, videoId) => {
 }
 
 // 发表视频评论
-export const fetchSendComment = ({ content, userId, videoId, parentCommentId = "" }) => {
+export const fetchSendComment = ({ content, userId, videoId, parentCommentId = "" }, authToken) => {
     return request({
         url: "/video/create/comment",
+        authToken,
         method: "POST",
         data: {
             content,
@@ -111,9 +118,11 @@ export const fetchSendComment = ({ content, userId, videoId, parentCommentId = "
 }
 
 // 删除视频评论
-export const fetchDeleteComment = (id, videoId) => {
+export const fetchDeleteComment = (id, videoId, authToken) => {
     return request({
         url: "/video/delete/comment",
+        authToken,
+        params: { count: true },
         method: "POST",
         data: {
             id,
@@ -122,13 +131,18 @@ export const fetchDeleteComment = (id, videoId) => {
     })
 }
 
+export const fetchReplies = (videoId, root, before, signal, beforeTime) => request({
+    url: "/video/comment/replies", method: "GET", signal, params: { videoId, root, before, beforeTime }
+})
+
 // 获取评论列表
-export const fetchCommentList = (videoId) => {
+export const fetchCommentList = (videoId, page, signal) => {
     return request({
         url: "/video/comment/list",
+        signal,
         method: "GET",
         params: {
-            videoId
+            videoId, page, preview: true
         }
     })
 }
@@ -186,17 +200,6 @@ export const fetchColtVideoList = (userId) => {
         method: "GET",
         params: {
             userId
-        }
-    })
-}
-
-// 视频搜索
-export const fetchSearch = (keyword) => {
-    return request({
-        url: "/search/video",
-        method: "GET",
-        params: {
-            keyword
         }
     })
 }

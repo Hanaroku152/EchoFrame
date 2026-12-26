@@ -22,7 +22,7 @@
                 ref="rootReply"
                 :isWideWindow="isWideWindow"
                 @add-comment="addComment"
-                :addOneComment="addOneComment"
+                :addOneComment="recordComment"
               ></ReplyTextarea>
             </div>
           </div>
@@ -30,7 +30,7 @@
             ref="CommentTree"
             :isWideWindow="isWideWindow"
             :authorUid="authorUid"
-            :addOneComment="addOneComment"
+            :addOneComment="recordComment"
             :delOneComment="delOneComment"
           ></CommentTree>
           <div
@@ -45,7 +45,7 @@
                 ref="FixReplyBoxRef"
                 @add-comment="addComment"
                 :isWideWindow="isWideWindow"
-                :addOneComment="addOneComment"
+                :addOneComment="recordComment"
               ></ReplyTextarea>
             </div>
           </div>
@@ -101,6 +101,7 @@ export default {
       isWideWindow: false, // 是否是宽屏
       left: 0, // 固钉评论框左偏移量
       width: 0, // 固钉评论框宽度
+      disposed: false,
       replyResizeObserver: null,
       // 是否隐藏回复框
       isHideReplyBox: true,
@@ -121,6 +122,7 @@ export default {
     window.addEventListener("resize", this.resize);
   },
   beforeUnmount() {
+    this.disposed = true;
     this.replyResizeObserver?.disconnect();
     window.removeEventListener("click", this.handleOutSideClick);
     window.removeEventListener("scroll", this.handleScroll);
@@ -158,10 +160,14 @@ export default {
       // debugger
 
       this.$nextTick(() => {
-        this.$refs.rootReply.cancelFocus();
+        this.$refs.rootReply?.cancelFocus();
         // this.$refs.CommentTree.cancelFocus();
         this.$refs.FixReplyBoxRef?.cancelFocus();
       });
+    },
+    // A reply editor can unmount during pagination while its video is still visible.
+    recordComment() {
+      if (!this.disposed) this.addOneComment();
     },
     addComment(comment) {
       this.$refs.CommentTree.addComment(comment);

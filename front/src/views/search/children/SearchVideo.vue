@@ -24,17 +24,6 @@
           ></VideoCard
         ></template>
       </div>
-      <!-- <div class="search-bottom flex_center">
-        <el-pagination
-          background
-          layout="prev, pager, next"
-          :total="this.$store.state.matchingCount[0]"
-          :page-size="30"
-          :pager-count="7"
-          :current-page="page"
-          @current-change="pageChange"
-        ></el-pagination>
-      </div> -->
     </div>
   </div>
 </template>
@@ -42,56 +31,16 @@
 <script>
 import VideoCard from "@/components/VideoCard/VideoCard.vue";
 import { fetchSearchVideo } from "@/api/user";
+import { useSearchResults } from "@/composables/useSearchResults.mjs";
 export default {
   name: "SearchVideo",
   components: {
     VideoCard,
   },
-  data() {
-    return {
-      page: 1, // 当前页码
-      videoList: [], // 查询到的相关视频
-      loading: true, // 正在查询中
-    };
-  },
-  props: {
-    // 从路由参数获取的关键词
-    keyword: String,
-  },
-  methods: {
-    // 查询相关视频
-    async searchVideos() {
-      try {
-        this.videoList = [];
-        this.loading = true;
-        const res = await fetchSearchVideo(this.keyword);
-        if (res.code !== 200) return;
-        this.videoList = res.data;
-        console.log("视频列表：", this.videoList);
-        this.loading = false;
-      } catch (error) {
-        console.log("搜索失败", error);
-      }
-    },
-
-    // 换页
-    pageChange(page) {
-      this.page = page;
-      this.searchVideos();
-    },
-  },
-  created() {
-    if (this.keyword) {
-      this.searchVideos();
-    }
-  },
-  watch: {
-    keyword(curr) {
-      if (curr) {
-        this.page = 1;
-        this.searchVideos();
-      }
-    },
+  props: { keyword: String },
+  setup(props) {
+    const { results, loading } = useSearchResults(() => props.keyword, fetchSearchVideo);
+    return { videoList: results, loading };
   },
 };
 </script>
@@ -136,9 +85,5 @@ export default {
     grid-column: span 7;
     grid-template-columns: repeat(7, 1fr);
   }
-}
-
-.search-bottom {
-  margin: 50px 0 20px;
 }
 </style>

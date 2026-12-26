@@ -17,8 +17,9 @@ export function sessionFixture(baseline = null) {
   setActivePinia(createPinia())
   const auth = new Function('TIANMU_USER', source(new URL('../../src/lib/auth.js', import.meta.url)) + '\nreturn {readStoredUser,hasAuthToken}')( 'TIANMU_USER')
   const userSource = baseline ? new URL('user.js', baseline) : new URL('../../src/store/user.js', import.meta.url)
-  const useUsers = new Function('defineStore', 'fetchFocus', 'fetchUnfocus', 'ElMessage', 'TIANMU_USER', 'TIANMU_LOGIN', 'hasAuthToken', 'readStoredUser', 'shouldExpireSession', source(userSource) + '\nreturn useUserStore')(
-    defineStore, () => {}, () => {}, { success() {} }, 'TIANMU_USER', 'TIANMU_LOGIN', auth.hasAuthToken, auth.readStoredUser, shouldExpireSession)
+  const { fetchLogout, fetchFocus, fetchUnfocus } = new Function('request', source(new URL('../../src/api/user.js', import.meta.url)) + '\nreturn { fetchLogout, fetchFocus, fetchUnfocus }')(config => business(config))
+  const useUsers = new Function('defineStore', 'fetchFocus', 'fetchUnfocus', 'fetchLogout', 'ElMessage', 'TIANMU_USER', 'TIANMU_LOGIN', 'hasAuthToken', 'readStoredUser', 'shouldExpireSession', source(userSource) + '\nreturn useUserStore')(
+    defineStore, fetchFocus, fetchUnfocus, fetchLogout, { success() {}, error() {} }, 'TIANMU_USER', 'TIANMU_LOGIN', auth.hasAuthToken, auth.readStoredUser, shouldExpireSession)
   const useAssistant = new Function('defineStore', source(new URL('../../src/store/assistant.js', import.meta.url)) + '\nreturn useAssistantStore')(defineStore)
   const users = useUsers(), assistant = useAssistant()
   users.login({ userId: 'alice', token: 'fixture-old-token' })

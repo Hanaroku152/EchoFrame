@@ -19,9 +19,10 @@
               </p>
             </div>
           </div>
-          <div class="banner-right" v-if="user.userId !== $route.params.userId">
+          <div class="banner-right" v-if="focusText">
             <button
               class="btn btn-primary action-btn"
+              :disabled="followingPending"
               :class="{ gray: userInfo.follow === 1 || userInfo.follow === 2 }"
               @click="handleFocus"
             >
@@ -61,10 +62,8 @@
 <script>
 import HeaderBar from "@/components/headerBar/HeaderBar.vue";
 import VAvatar from "@/components/avatar/VAvatar.vue";
-import { useUserStore } from "@/store/user";
-import { mapState, mapActions } from "pinia";
-import { fetchUserInfo } from "@/api/user";
-import { ElMessage } from "element-plus";
+import { useRoute } from "vue-router";
+import { useCreatorProfile } from "@/composables/useCreatorProfile";
 import { handleNum } from "@/lib/utils.js";
 export default {
   name: "UserView",
@@ -72,62 +71,19 @@ export default {
     HeaderBar,
     VAvatar,
   },
-  data() {
-    return {
-      userInfo: {},
-    };
+  setup() {
+    const route = useRoute();
+    return useCreatorProfile(() => route.params.userId);
   },
   computed: {
-    ...mapState(useUserStore, ["user", "isLogin"]),
     spacePath() {
       return `/user/${this.$route.params.userId}`;
     },
-    focusText() {
-      if (this.userInfo.follow === 2) {
-        return "已互粉";
-      }
-      if (this.userInfo.follow === 1) {
-        return "已关注";
-      }
-      return "+ 关注";
-    },
-  },
-  created() {
-    this.getUserInfo();
   },
   methods: {
-    ...mapActions(useUserStore, ["handleFocusAction"]),
-    // 获取用户信息
-    async getUserInfo() {
-      try {
-        const res = await fetchUserInfo(
-          this.user.userId,
-          this.$route.params.userId
-        );
-        if (res.code === 200) {
-          this.userInfo = res.data;
-        }
-      } catch (error) {
-        ElMessage.error(error);
-      }
-    },
     // 转换大于1w的数字
     handleNum(num) {
       return handleNum(num);
-    },
-    // 处理关注和取消关注
-    async handleFocus() {
-      if (!this.isLogin) {
-        return ElMessage.warning("请先登录");
-      }
-      const res = await this.handleFocusAction(
-        this.user.userId,
-        this.$route.params.userId,
-        this.userInfo.follow
-      );
-      if (res && res.code === 200) {
-        this.getUserInfo();
-      }
     },
   },
 };

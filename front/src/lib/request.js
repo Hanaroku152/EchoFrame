@@ -16,6 +16,9 @@ request.interceptors.request.use((config) => {
         throw new axios.CanceledError("登录账号已变更");
     }
     const token = useUserStore().user.token
+    if (config.authToken != null && config.authToken !== token) {
+        throw new axios.CanceledError("登录信息已更新");
+    }
     if (token && token !== '') {
         config.headers['Authorization'] = token;
     }

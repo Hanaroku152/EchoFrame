@@ -65,7 +65,7 @@
         class="reply-box-send"
         :class="{ 'send-not-allowed': !this.content.trim() }"
       >
-        <button type="button" class="send-text" :disabled="!content.trim()" @click="handleSendComment">发布</button>
+        <button type="button" class="send-text" :disabled="sending || !content.trim()" @click="handleSendComment">发布</button>
       </div>
     </div>
   </div>
@@ -116,10 +116,14 @@ export default {
       }
     },
   },
-  mounted() {},
+  beforeUnmount() {
+    this.disposed = true;
+  },
   data() {
     return {
       content: "", //评论内容
+      disposed: false,
+      sending: false,
       isFocus: false, //是否聚焦
     };
   },
@@ -142,33 +146,35 @@ export default {
       //   this.cursorEnd = this.$refs.textarea.selectionEnd;
     },
     async handleSendComment() {
+      if (this.sending || !this.isLogin) return;
       if (!this.content.trim()) {
         ElMessage.info("你还没输入内容!");
         return;
       }
+      const videoId = this.$route.params.videoId;
+      const { userId, token } = this.user;
+      const { content, addOneComment } = this;
+      const current = () => this.$route.params.videoId === videoId &&
+        this.user.userId === userId && this.user.token === token;
+      this.sending = true;
       try {
-        let commentParams = {
-          userId: this.user.userId,
-          videoId: this.$route.params.videoId,
-          content: this.content,
-        };
-
-        if (this.commentInfo.parentCommentId) {
-          // 回复子评论或者后代评论
-          commentParams.parentCommentId = this.commentInfo.parentCommentId;
-        }
-        // 没有parentCommentId，就是发根评论
-        const res = await fetchSendComment(commentParams);
-        if (res.code === 200) {
-          this.$emit("add-comment", res.data);
-          ElMessage.success("评论成功");
-          this.addOneComment();
+        const res = await fetchSendComment({
+          userId, videoId, content, parentCommentId: this.commentInfo.parentCommentId,
+        }, token);
+        if (!current() || res.code !== 200) return;
+        addOneComment();
+        if (this.disposed) return;
+        this.$emit("add-comment", res.data);
+        ElMessage.success("评论成功");
+        if (this.content === content) {
           this.content = "";
           this.isFocus = false;
-          this.$refs.textarea.focus();
+          this.$refs.textarea?.focus();
         }
       } catch (error) {
-        ElMessage.error("评论失败:" + error);
+        if (!this.disposed && current()) ElMessage.error("评论失败:" + error);
+      } finally {
+        this.sending = false;
       }
     },
     focusTextarea() {

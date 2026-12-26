@@ -351,7 +351,6 @@ import defaultAvatar from "@/assets/img/default-avatar.svg";
 import { useUserStore } from "@/store/user.js";
 import { useVideoStore } from "@/store/video";
 import { mapState, mapActions } from "pinia";
-import { fetchLogout } from "@/api/user.js";
 import { ElMessage } from "element-plus";
 import { useSearchStore } from "@/store/search.js";
 import { fetchColtVideoList, fetchSbmVideoList } from "@/api/video.js";
@@ -432,7 +431,7 @@ export default {
         this.menuOpen = false;
       }
     },
-    ...mapActions(useUserStore, ["logout", "updateDialogVisible"]),
+    ...mapActions(useUserStore, ["handleLogout", "updateDialogVisible"]),
     ...mapActions(useSearchStore, [
       "addHistory",
       "removeHistory",
@@ -455,7 +454,7 @@ export default {
         this.$refs.searchForm?.querySelector('input')?.focus();
       } else {
         // 否则就跳搜索详情页
-        window.open(this.$router.resolve(`/search/video?keyword=${encodeURIComponent(input)}`).href, '_blank', 'noopener');
+        window.open(this.$router.resolve({ path: '/search/video', query: { keyword: input } }).href, '_blank', 'noopener');
       }
       if (!input) {
         return;
@@ -497,17 +496,6 @@ export default {
       outTimer = setTimeout(() => {
         this.popoverDisplay = "none";
       }, 200);
-    },
-    async handleLogout() {
-      try {
-        const res = await fetchLogout(this.user.userId);
-        if (res.code === 200) {
-          this.logout();
-          ElMessage.success("退出成功");
-        }
-      } catch (error) {
-        ElMessage.error("退出失败：" + error);
-      }
     },
     // 显示搜索气泡框
     searchPopShow() {
