@@ -1,35 +1,33 @@
 package com.orangecode.tianmu.job;
 
-import java.util.List;
-
-import com.orangecode.tianmu.model.entity.Video;
-import com.orangecode.tianmu.service.VideoService;
 import com.orangecode.tianmu.utils.BitMapBloomUtil;
-
-import jakarta.annotation.Resource;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 @Component
+@RequiredArgsConstructor
 @Slf4j
 public class FullSyncVideoToBloom implements CommandLineRunner {
-
-
-    @Resource
-    private VideoService videoService;
+    private static final int PAGE = 500;
+    private final JdbcTemplate db;
 
     @Override
     public void run(String... args) {
-        // 全量获取题目（数据量不大的情况下使用）
-        List<Video> videoList = videoService.list();
-
-        log.info("FullSyncVideoToBloom start");
-        for (Video video : videoList) {
-            BitMapBloomUtil.add(video.getVideoId().toString());
-            log.info("videoId {}", video.getVideoId());
-
+        long first = Long.MIN_VALUE;
+        long total = 0;
+        while (true) {
+            var ids = db.queryForList("""
+                    SELECT video_id FROM video
+                    WHERE is_delete=0 AND video_id>=? ORDER BY video_id LIMIT ?
+                    """, Long.class, first, PAGE);
+            for (long id : ids) BitMapBloomUtil.add(Long.toString(id));
+            total += ids.size();
+            if (ids.size() < PAGE || ids.get(PAGE - 1) == Long.MAX_VALUE) break;
+            first = ids.get(PAGE - 1) + 1;
         }
-        log.info("FullSyncQuestionToEs end");
+        log.info("Video Bloom filter loaded {} IDs", total);
     }
 }

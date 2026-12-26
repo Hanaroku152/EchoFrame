@@ -14,7 +14,7 @@ class FeedbackCanalCaptureTest {
         var work=mock(FeedbackVectorWork.class);
         @SuppressWarnings("unchecked") ObjectProvider<FeedbackVectorWork> provider=mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(work);
-        var client=new CanalClient(null,null,null,null,provider);
+        var client=new CanalClient(null,null,null,provider);
         for(var type:List.of(CanalEntry.EventType.INSERT,CanalEntry.EventType.UPDATE,CanalEntry.EventType.DELETE)){
             var column=CanalEntry.Column.newBuilder().setName("video_id").setValue("1001").build();
             var row=CanalEntry.RowData.newBuilder().addBeforeColumns(column).addAfterColumns(column).build();
