@@ -1,49 +1,58 @@
 <script setup>
 /* global defineProps */
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useUserStore } from "@/store/user";
 import {
   approveCommentWatchItem,
+  archiveWatchItem,
   batchApproveCommentWatch,
   batchDismissCommentWatch,
   batchUndoCommentWatch,
+  extractRequestError,
   fetchVideoCommentWatch,
   formatRemainingHours,
-  formatWatchTime,
   isAbortError,
+  isImeComposing,
+  lockBodyScroll,
   notifyCommentWatchUpdated,
+  parseWatchDateMs,
   retryCommentWatchItem,
   setVideoCommentWatchEnabled,
   stopVideoCommentWatch,
+  subscribeCommentWatchUpdates,
+  trapDialogTabKey,
+  unlockBodyScroll,
 } from "@/api/commentWatch";
+import {
+  HISTORY_FILTERS,
+  QUEUE_TABS,
+  formatSkipSummary,
+} from "./commentWatchLabels";
+import WatchCommentRow from "./components/WatchCommentRow.vue";
+import WatchWorkbenchModals from "./components/WatchWorkbenchModals.vue";
+import WatchToastStack from "./components/WatchToastStack.vue";
 
 const props = defineProps({ videoId: { type: String, required: true } });
 const router = useRouter();
 const user = useUserStore();
 
-const QUEUE_TABS = [
-  { id: "failed", label: "发送失败", dotClass: "red", countKey: "failed" },
-  { id: "manual", label: "需人工", dotClass: "amber", countKey: "manual" },
-  { id: "draft", label: "AI 待确认", dotClass: "green", countKey: "draft" },
-  { id: "history", label: "已处理", dotClass: "gray", countKey: "history" },
-];
-
-const HISTORY_FILTERS = [
-  { id: "all", label: "全部" },
-  { id: "pending_send", label: "待发送" },
-  { id: "sent", label: "已发送" },
-  { id: "dismissed", label: "已忽略" },
-  { id: "invalid", label: "已失效" },
-];
+const VALID_QUEUE_IDS = new Set(["failed", "manual", "draft", "history"]);
+function readRouteTab() {
+  const raw = String(router?.currentRoute?.value?.query?.tab || "").trim().toLowerCase();
+  return VALID_QUEUE_IDS.has(raw) ? raw : "auto";
+}
 
 const data = ref(null);
 const loading = ref(false);
 const saving = ref(false);
-const error = ref("");
+const loadError = ref("");
+const actionError = ref("");
 
-const requestedTab = ref("auto");
-const activeQueue = ref("manual");
+const requestedTab = ref(readRouteTab());
+const activeQueue = ref(requestedTab.value === "auto" ? "manual" : requestedTab.value);
+const loadedQueue = ref("");
+const loadedHistoryFilter = ref("all");
 const page = ref(1);
 const hidePlayerReplied = ref(false);
 const historyFilter = ref("all");
@@ -56,20 +65,49 @@ const expandedReplyIds = reactive(new Set());
 
 const batchConfirmOpen = ref(false);
 const batchConfirmWrapRef = ref(null);
+const batchConfirmTriggerRef = ref(null);
+const batchConfirmCancelBtnRef = ref(null);
+const clearChatModalOpen = ref(false);
+const clearChatError = ref("");
 const stopModalOpen = ref(false);
+const stopWatchError = ref("");
+const modalsRef = ref(null);
 const queueBtnRefs = ref([]);
+
+let clearChatTriggerEl = null;
+let stopModalTriggerEl = null;
+
+const topActionsRef = ref(null);
+let bodyScrollLocked = false;
+
+function syncBodyScrollLock(shouldLock) {
+  if (shouldLock && !bodyScrollLocked) {
+    lockBodyScroll();
+    bodyScrollLocked = true;
+  } else if (!shouldLock && bodyScrollLocked) {
+    unlockBodyScroll();
+    bodyScrollLocked = false;
+  }
+}
 
 const nowMs = ref(Date.now());
 const closedBatchKeys = reactive(new Set());
 const undoingKeys = reactive(new Set());
 const dismissUndoToasts = ref([]);
 const receiptToasts = ref([]);
+const errorToasts = ref([]);
+const receiptToastTimers = new Map();
+const livePoliteAnnouncement = ref("");
+const toastStackCompRef = ref(null);
 
 let session = null;
 let loadSeq = 0;
 let pollTimer = null;
 let tickTimer = null;
 let hadActiveServerBatches = false;
+let pendingDeliveryPollUntil = 0;
+let lastHourMinuteTick = Date.now();
+let unsubscribeWatch = null;
 
 const counts = computed(() => ({
   failed: Number(data.value?.counts?.failed) || 0,
@@ -77,6 +115,8 @@ const counts = computed(() => ({
   draft: Number(data.value?.counts?.draft) || 0,
   history: Number(data.value?.counts?.history) || 0,
   pending: Number(data.value?.counts?.pending) || 0,
+  chat: Number(data.value?.counts?.chat) || 0,
+  playerReplied: Number(data.value?.counts?.playerReplied) || 0,
 }));
 
 const totalPendingCount = computed(
@@ -87,11 +127,39 @@ const canSendReply = computed(
   () => Boolean(data.value?.published) && data.value?.state !== "STOPPED"
 );
 
-const items = computed(() => (Array.isArray(data.value?.items) ? data.value.items : []));
+const items = computed(() => {
+  if (!Array.isArray(data.value?.items)) return [];
+  if (loadedQueue.value && loadedQueue.value !== activeQueue.value) return [];
+  if (activeQueue.value === "history" && loadedHistoryFilter.value !== historyFilter.value) {
+    return [];
+  }
+  return data.value.items;
+});
 
 const selectableManualItems = computed(() =>
   activeQueue.value === "manual" ? items.value.filter((it) => !it.playerReplied) : []
 );
+
+const clearChatPreviewItems = computed(() =>
+  activeQueue.value === "manual"
+    ? items.value.filter((it) => it.primaryReason === "CHAT" && !it.playerReplied)
+    : []
+);
+
+const clearChatActionLimit = computed(() => Math.min(counts.value.chat, 200));
+
+const nextPendingQueueTarget = computed(() => {
+  if (activeQueue.value !== "failed" && counts.value.failed > 0) {
+    return { id: "failed", label: `查看发送失败 (${counts.value.failed})` };
+  }
+  if (activeQueue.value !== "manual" && counts.value.manual > 0) {
+    return { id: "manual", label: `前往需人工 (${counts.value.manual})` };
+  }
+  if (activeQueue.value !== "draft" && counts.value.draft > 0) {
+    return { id: "draft", label: `前往 AI 待确认 (${counts.value.draft})` };
+  }
+  return null;
+});
 
 const selectableDraftItems = computed(() =>
   activeQueue.value === "draft" ? items.value.filter((it) => !it.playerReplied) : []
@@ -150,7 +218,7 @@ const liveBatches = computed(() => {
   const raw = Array.isArray(data.value?.activeBatches) ? data.value.activeBatches : [];
   return raw
     .map((b, index) => {
-      const endMs = Date.parse(b.graceEndsAt);
+      const endMs = parseWatchDateMs(b.graceEndsAt);
       const remainingSeconds = Number.isNaN(endMs)
         ? 0
         : Math.max(0, Math.ceil((endMs - nowMs.value) / 1000));
@@ -170,6 +238,10 @@ const visibleBatchToasts = computed(() =>
   liveBatches.value.filter((b) => !closedBatchKeys.has(b.batchKey))
 );
 
+const liveBatchCommentCount = computed(() =>
+  liveBatches.value.reduce((sum, b) => sum + b.count, 0)
+);
+
 const liveDismissUndoToasts = computed(() =>
   dismissUndoToasts.value
     .map((t) => ({
@@ -187,7 +259,10 @@ const statusPill = computed(() => {
       text: `值守中 · ${formatRemainingHours(data.value?.endsAt, nowMs.value)}`,
     };
   }
-  if (st === "PAUSED" || st === "STOPPED") {
+  if (st === "PAUSED") {
+    return { cls: "tag-gray", text: "已暂停值守" };
+  }
+  if (st === "STOPPED") {
     return { cls: "tag-gray", text: "已停止值守" };
   }
   if (st === "ENDED") {
@@ -196,6 +271,14 @@ const statusPill = computed(() => {
   return { cls: "tag-gray", text: "未开启" };
 });
 
+const MAX_BIGINT_ID_STR = "9223372036854775807";
+function isValidWatchVideoId(value) {
+  const raw = String(value || "").trim();
+  if (!/^[1-9]\d{0,18}$/.test(raw)) return false;
+  if (raw.length < MAX_BIGINT_ID_STR.length) return true;
+  return raw <= MAX_BIGINT_ID_STR;
+}
+
 function resolveSmartTab(c) {
   if ((c?.failed || 0) > 0) return "failed";
   if ((c?.manual || 0) > 0) return "manual";
@@ -203,21 +286,9 @@ function resolveSmartTab(c) {
   return "manual";
 }
 
-function avatarChar(name) {
-  return Array.from(String(name || "用户"))[0] || "用";
-}
-
 function replyFor(item) {
   const id = String(item.commentId);
-  if (Object.prototype.hasOwnProperty.call(edits, id)) {
-    return edits[id];
-  }
-  return item.approvedText ?? item.draft ?? "";
-}
-
-function manualReplyFor(item) {
-  const id = String(item.commentId);
-  if (Object.prototype.hasOwnProperty.call(edits, id)) {
+  if (id in edits) {
     return edits[id];
   }
   return item.approvedText ?? item.draft ?? "";
@@ -227,35 +298,6 @@ function isDraftEdited(item) {
   const current = replyFor(item);
   const original = item.draft ?? "";
   return current !== original;
-}
-
-function draftSourceLabel(item) {
-  if (item.category === "THANKS") return { cls: "tag-green", text: "内置规则" };
-  return { cls: "tag-gray", text: "AI 拟稿" };
-}
-
-function historySourceLabel(item) {
-  if (item.category === "SUGGESTED") return "AI 拟稿";
-  if (item.category === "THANKS") return "内置规则";
-  if (item.category === "MANUAL") return "人工处理";
-  return "";
-}
-
-function historyStateBadge(item) {
-  if (item.state === "APPROVED") return { cls: "tag-amber", text: "待发送" };
-  if (item.state === "SENT") {
-    return {
-      cls: "tag-green",
-      text: item.playerReplied ? "播放页已回" : "已发送",
-    };
-  }
-  if (item.state === "DISMISSED") return { cls: "tag-gray", text: "已忽略" };
-  if (item.state === "INVALID") return { cls: "tag-amber", text: "已失效" };
-  return { cls: "tag-gray", text: item.state || "已处理" };
-}
-
-function isLongPlayerReply(item) {
-  return String(item.playerReplyText || "").length > 80;
 }
 
 function isReplyExpanded(commentId) {
@@ -268,12 +310,19 @@ function toggleReplyExpand(commentId) {
   else expandedReplyIds.add(id);
 }
 
-function formattedPlayerReplyText(item) {
-  const full = String(item.playerReplyText || "");
-  if (full.length <= 80 || isReplyExpanded(item.commentId)) {
-    return full;
-  }
-  return `${full.slice(0, 80)}…`;
+function onRowToggleSelect(item, checked) {
+  if (activeQueue.value === "draft") onDraftCheckboxChange(item, checked);
+  else onManualCheckboxChange(item, checked);
+}
+
+function onRowInput(item, value) {
+  if (activeQueue.value === "draft") onDraftInput(item, value);
+  else onTextEdit(item.commentId, value);
+}
+
+function onRowSubmit(item) {
+  if (activeQueue.value === "failed") retryFailedItem(item);
+  else sendSingleItem(item);
 }
 
 function clearPageSelections() {
@@ -281,58 +330,158 @@ function clearPageSelections() {
   selectedDraftIds.clear();
   uncheckOverrideIds.clear();
   batchConfirmOpen.value = false;
+  clearChatModalOpen.value = false;
+}
+
+function setQueueBtnRef(idx, el) {
+  queueBtnRefs.value[idx] = el || null;
+}
+
+function clearReceiptToasts() {
+  for (const timer of receiptToastTimers.values()) {
+    clearTimeout(timer);
+  }
+  receiptToastTimers.clear();
+  receiptToasts.value = [];
+}
+
+function focusIfUsable(el, fallback) {
+  if (el && el.isConnected !== false && !el.disabled && typeof el.focus === "function") {
+    el.focus();
+    return true;
+  }
+  const fb = typeof fallback === "function" ? fallback() : fallback;
+  if (fb && fb.isConnected !== false && !fb.disabled && typeof fb.focus === "function") {
+    fb.focus();
+    return true;
+  }
+  return false;
+}
+
+function activeQueueTabFallback() {
+  const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
+  const tabEl = idx >= 0 ? queueBtnRefs.value[idx] : queueBtnRefs.value[0];
+  if (tabEl && tabEl.isConnected !== false && !tabEl.disabled) return tabEl;
+  const topBtn = topActionsRef.value?.querySelector?.("button:not([disabled])");
+  return topBtn || null;
 }
 
 function pushReceiptToast(text, kind = "receipt") {
   const id = `rcpt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   receiptToasts.value.unshift({ id, text, kind });
+  livePoliteAnnouncement.value = text;
   if (receiptToasts.value.length > 3) {
-    receiptToasts.value.length = 3;
+    const removed = receiptToasts.value.splice(3);
+    for (const item of removed) {
+      clearTimeout(receiptToastTimers.get(item.id));
+      receiptToastTimers.delete(item.id);
+    }
   }
+  const timer = setTimeout(() => {
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const card = typeof document !== "undefined" ? document.querySelector(`[data-wb-receipt-id="${id}"]`) : null;
+    const hadFocus = Boolean(card && active && (active === card || card.contains?.(active)));
+    closeReceiptToast(id, undefined, hadFocus);
+  }, 4500);
+  receiptToastTimers.set(id, timer);
 }
 
-function closeReceiptToast(id) {
-  receiptToasts.value = receiptToasts.value.filter((t) => t.id !== id);
-}
-
-function pushDismissUndoToast({ dismissedIds, batchKey, graceEndsAt } = {}) {
-  if (!dismissedIds?.length) {
-    pushReceiptToast("忽略未生效，评论状态已变化");
-    return;
-  }
-  const parsedEnd = Date.parse(graceEndsAt);
-  if (!batchKey || !(parsedEnd > Date.now())) {
-    pushReceiptToast(`已忽略 ${dismissedIds.length} 条，当前无法撤销`);
-    return;
-  }
-  const id = `dundo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  dismissUndoToasts.value.unshift({
-    id,
-    batchKey,
-    commentIds: dismissedIds.map(String),
-    count: dismissedIds.length,
-    expiresAt: parsedEnd,
+function restoreFocusAfterToastClose(event, forceRestore = false) {
+  const triggerEl = event?.currentTarget || null;
+  nextTick(() => {
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    if (!forceRestore && active && active !== document.body && active !== triggerEl) {
+      return;
+    }
+    focusIfUsable(activeQueueTabFallback());
   });
 }
 
-function closeDismissUndoToast(id) {
+function closeReceiptToast(id, event, forceRestore = false) {
+  clearTimeout(receiptToastTimers.get(id));
+  receiptToastTimers.delete(id);
+  receiptToasts.value = receiptToasts.value.filter((t) => t.id !== id);
+  if (event || forceRestore) restoreFocusAfterToastClose(event, forceRestore);
+}
+
+function clearErrorToasts() {
+  errorToasts.value = [];
+}
+
+function closeErrorToast(id, event) {
+  const target = errorToasts.value.find((t) => t.id === id);
+  errorToasts.value = errorToasts.value.filter((t) => t.id !== id);
+  if (target && actionError.value === target.text) {
+    actionError.value = "";
+  }
+  if (event) restoreFocusAfterToastClose(event);
+}
+
+function dismissActionErrorBanner() {
+  const text = actionError.value;
+  actionError.value = "";
+  if (text) {
+    errorToasts.value = errorToasts.value.filter((t) => t.text !== text);
+  }
+  nextTick(() => {
+    focusIfUsable(activeQueueTabFallback());
+  });
+}
+
+function reportActionError(message) {
+  const msg = String(message || "操作失败，请重试");
+  actionError.value = msg;
+  const id = `err_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  errorToasts.value = [
+    { id, text: msg },
+    ...errorToasts.value.filter((t) => t.text !== msg),
+  ].slice(0, 3);
+}
+
+function pushDismissUndoToast(commentIds, labelCount, batchKey = "", graceEndsAt = null) {
+  const ids = commentIds.map(String);
+  if (!ids.length) return;
+  const count = labelCount || ids.length;
+  const parsedEnd = graceEndsAt ? Date.parse(graceEndsAt) : NaN;
+  const id = `dundo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  dismissUndoToasts.value.unshift({
+    id,
+    batchKey: batchKey ? String(batchKey) : "",
+    commentIds: ids,
+    count,
+    expiresAt: Number.isFinite(parsedEnd) ? parsedEnd : Date.now() + 10000,
+  });
+  nowMs.value = Date.now();
+  livePoliteAnnouncement.value = `已忽略 ${count} 条记录，10 秒内可撤销`;
+}
+
+function closeDismissUndoToast(id, event) {
   dismissUndoToasts.value = dismissUndoToasts.value.filter((t) => t.id !== id);
+  if (event) restoreFocusAfterToastClose(event);
 }
 
-function closeBatchToast(batchKey) {
+function closeBatchToast(batchKey, event) {
   closedBatchKeys.add(String(batchKey));
+  if (event) restoreFocusAfterToastClose(event);
 }
 
-async function load(targetSession = session, quiet = false) {
+async function load(targetSession = session, quiet = false, notifyOnPollChange = false) {
   if (!targetSession) return;
   targetSession.loadController?.abort();
   const loadController = new AbortController();
   targetSession.loadController = loadController;
   const seq = ++loadSeq;
+  const prevTotal = data.value ? totalPendingCount.value : null;
+  const hasPendingViewSwitch =
+    (requestedTab.value !== "auto" &&
+      Boolean(loadedQueue.value) &&
+      loadedQueue.value !== requestedTab.value) ||
+    (requestedTab.value === "history" && loadedHistoryFilter.value !== historyFilter.value);
+  const effectiveQuiet = quiet && !hasPendingViewSwitch;
 
-  if (!quiet) {
+  if (!effectiveQuiet) {
     loading.value = true;
-    error.value = "";
+    loadError.value = "";
   }
 
   try {
@@ -351,11 +500,24 @@ async function load(targetSession = session, quiet = false) {
     );
     if (session !== targetSession || seq !== loadSeq) return;
     const payload = res?.data || null;
+    if (payload && (!payload.items || payload.items.length === 0) && page.value > 1) {
+      page.value = Math.max(1, page.value - 1);
+      return load(targetSession, quiet, notifyOnPollChange);
+    }
+    const prevFocusedBatchKey =
+      typeof document !== "undefined" &&
+      toastStackCompRef.value?.containsElement?.(document.activeElement)
+        ? document.activeElement?.closest?.("[data-wb-batch-id]")?.getAttribute?.("data-wb-batch-id") || ""
+        : "";
     data.value = payload;
     nowMs.value = Date.now();
     if (payload) {
-      const resolved = payload.activeTab || resolveSmartTab(payload.counts);
+      const resolved =
+        payload.activeTab ||
+        (requestedTab.value !== "auto" ? requestedTab.value : resolveSmartTab(payload.counts));
       activeQueue.value = resolved;
+      loadedQueue.value = resolved;
+      loadedHistoryFilter.value = historyFilter.value;
       if (requestedTab.value === "auto") {
         requestedTab.value = resolved;
       }
@@ -371,23 +533,57 @@ async function load(targetSession = session, quiet = false) {
       for (const id of Array.from(selectedDraftIds)) {
         if (!activePageIds.has(id)) selectedDraftIds.delete(id);
       }
-      hadActiveServerBatches = Array.isArray(payload.activeBatches) && payload.activeBatches.length > 0;
+      const activeBatchKeys = new Set(
+        (Array.isArray(payload.activeBatches) ? payload.activeBatches : []).map((b, idx) =>
+          String(b.batchKey || `batch-${idx}`)
+        )
+      );
+      for (const k of Array.from(closedBatchKeys)) {
+        if (!activeBatchKeys.has(k)) closedBatchKeys.delete(k);
+      }
+      hadActiveServerBatches = liveBatches.value.length > 0;
+      if (
+        prevFocusedBatchKey &&
+        !liveBatches.value.some((b) => String(b.batchKey) === prevFocusedBatchKey)
+      ) {
+        restoreFocusAfterToastClose(undefined, true);
+      }
+      if (selectedDraftCount.value === 0 || hasInvalidSelectedDraft.value || !canSendReply.value) {
+        const hadFocusInsideBatch =
+          batchConfirmOpen.value &&
+          typeof document !== "undefined" &&
+          batchConfirmWrapRef.value &&
+          batchConfirmWrapRef.value.contains?.(document.activeElement);
+        batchConfirmOpen.value = false;
+        if (hadFocusInsideBatch) {
+          nextTick(() => {
+            focusIfUsable(activeQueueTabFallback());
+          });
+        }
+      }
+      if (notifyOnPollChange && prevTotal !== null && totalPendingCount.value !== prevTotal) {
+        emitWatchUpdate();
+      }
     }
-    if (!quiet) error.value = "";
+    loadError.value = "";
   } catch (failure) {
     if (isAbortError(failure) || session !== targetSession || seq !== loadSeq) return;
-    if (!quiet) {
-      error.value = typeof failure === "string" ? failure : "加载失败，请重试";
+    if (!effectiveQuiet) {
+      loadError.value = extractRequestError(failure, "加载失败，请重试");
     }
   } finally {
-    if (session === targetSession && seq === loadSeq && !quiet) {
+    if (session === targetSession && seq === loadSeq) {
       loading.value = false;
     }
   }
 }
 
 function switchQueueTab(tabId) {
+  if (saving.value || undoingKeys.size > 0) return;
   if (!QUEUE_TABS.some((q) => q.id === tabId)) return;
+  if (tabId === activeQueue.value && requestedTab.value === tabId && !loadError.value) {
+    return;
+  }
   requestedTab.value = tabId;
   activeQueue.value = tabId;
   page.value = 1;
@@ -416,26 +612,50 @@ function onQueueKeydown(event, index) {
   switchQueueTab(nextTab.id);
 }
 
-function toggleHidePlayerReplied() {
-  hidePlayerReplied.value = !hidePlayerReplied.value;
+async function toggleHidePlayerReplied() {
+  if (loading.value || saving.value || undoingKeys.size > 0) return;
+  const triggerEl = typeof document !== "undefined" ? document.activeElement : null;
+  const prevHide = hidePlayerReplied.value;
+  const prevPage = page.value;
+  const targetSession = session;
+  hidePlayerReplied.value = !prevHide;
   page.value = 1;
   clearPageSelections();
-  load(session);
+  await load(targetSession);
+  if (loadError.value && session === targetSession) {
+    hidePlayerReplied.value = prevHide;
+    page.value = prevPage;
+  }
+  if (session === targetSession && typeof document !== "undefined" && document.activeElement === document.body) {
+    nextTick(() => {
+      if (triggerEl && !triggerEl.disabled && document.contains?.(triggerEl)) {
+        triggerEl.focus?.();
+      } else {
+        const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
+        (idx >= 0 ? queueBtnRefs.value[idx] : queueBtnRefs.value[0])?.focus?.();
+      }
+    });
+  }
 }
 
 function selectHistoryFilter(filterId) {
-  if (historyFilter.value === filterId) return;
+  if (saving.value || undoingKeys.size > 0) return;
+  if (historyFilter.value === filterId && !loadError.value) return;
   historyFilter.value = filterId;
   page.value = 1;
   load(session);
 }
 
-function changePage(delta) {
+async function changePage(delta) {
   const next = page.value + delta;
-  if (next < 1 || loading.value || saving.value) return;
+  if (next < 1 || (delta > 0 && !data.value?.hasMore) || loading.value || saving.value) return;
+  const prevPage = page.value;
   page.value = next;
   clearPageSelections();
-  load(session);
+  await load(session);
+  if (loadError.value && session) {
+    page.value = prevPage;
+  }
 }
 
 function onTextEdit(commentId, value) {
@@ -499,11 +719,15 @@ function goBackToWatchCenter() {
   router?.push({ path: "/platform/comment", query: { tab: "watch" } });
 }
 
+function goBackToCommentPortal() {
+  router?.push("/platform/comment");
+}
+
 async function enableOrResumeWatch() {
-  if (!session || saving.value) return;
+  if (!session || saving.value || undoingKeys.size > 0) return;
   const current = session;
   saving.value = true;
-  error.value = "";
+  actionError.value = "";
   try {
     await setVideoCommentWatchEnabled(current.videoId, true, {
       signal: current.controller.signal,
@@ -511,32 +735,141 @@ async function enableOrResumeWatch() {
     });
     if (session !== current) return;
     pushReceiptToast("已开启 72 小时评论值守");
-    notifyCommentWatchUpdated();
+    clearErrorToasts();
+    emitWatchUpdate();
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "开启值守失败，请重试";
+      reportActionError(extractRequestError(failure, "开启值守失败，请重试"));
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (typeof document !== "undefined" && document.activeElement === document.body) {
+        nextTick(() => {
+          const topBtns = topActionsRef.value?.querySelectorAll?.("button:not([disabled])");
+          const fallbackBtn =
+            topBtns && topBtns.length > 0 ? topBtns[topBtns.length - 1] : queueBtnRefs.value[0];
+          fallbackBtn?.focus?.();
+        });
+      }
+    }
   }
 }
 
-function openStopWatchModal() {
+async function openClearChatModal(event) {
+  if (counts.value.chat === 0 || saving.value || undoingKeys.size > 0) return;
+  clearChatTriggerEl = event?.currentTarget || (typeof document !== "undefined" ? document.activeElement : null);
+  clearChatError.value = "";
+  clearChatModalOpen.value = true;
+  await nextTick();
+  modalsRef.value?.focusClearChatCancel?.();
+}
+
+function closeClearChatModal() {
   if (saving.value) return;
+  clearChatModalOpen.value = false;
+  clearChatError.value = "";
+  const target = clearChatTriggerEl;
+  clearChatTriggerEl = null;
+  nextTick(() => {
+    focusIfUsable(target, activeQueueTabFallback);
+  });
+}
+
+async function confirmClearChat() {
+  if (!session || saving.value || undoingKeys.size > 0) return;
+  const current = session;
+  saving.value = true;
+  clearChatError.value = "";
+  actionError.value = "";
+  let clearFailed = false;
+  let clearSucceeded = false;
+  try {
+    const res = await batchDismissCommentWatch(
+      current.videoId,
+      { dismissChatAll: true },
+      {
+        signal: current.controller.signal,
+        authUserId: current.actor,
+      }
+    );
+    if (session !== current) return;
+    const dismissedIds = Array.isArray(res?.data?.dismissedIds)
+      ? res.data.dismissedIds.map(String)
+      : [];
+    const count = Number(res?.data?.dismissedCount) || dismissedIds.length;
+    selectedManualIds.clear();
+    clearChatModalOpen.value = false;
+    clearChatTriggerEl = null;
+    clearErrorToasts();
+    clearSucceeded = true;
+    if (dismissedIds.length > 0) {
+      const batchKey = res?.data?.batchKey || res?.data?.graceEndsAt || "";
+      const graceEndsAt = res?.data?.graceEndsAt || null;
+      pushDismissUndoToast(dismissedIds, count, batchKey, graceEndsAt);
+    }
+    emitWatchUpdate();
+    await load(current);
+  } catch (failure) {
+    if (!isAbortError(failure) && session === current) {
+      clearFailed = true;
+      const msg = extractRequestError(failure, "清理闲聊失败，请重试");
+      clearChatError.value = msg;
+      emitWatchUpdate();
+      await load(current, true);
+    }
+  } finally {
+    if (session === current) {
+      saving.value = false;
+      if (clearSucceeded) {
+        nextTick(() => {
+          focusIfUsable(queueBtnRefs.value[1], activeQueueTabFallback);
+        });
+      } else if (
+        clearFailed &&
+        clearChatModalOpen.value &&
+        typeof document !== "undefined" &&
+        document.activeElement === document.body
+      ) {
+        nextTick(() => {
+          modalsRef.value?.focusClearChatCancel?.();
+        });
+      }
+    }
+  }
+}
+
+async function openStopWatchModal(event) {
+  if (saving.value || undoingKeys.size > 0) return;
+  stopModalTriggerEl = event?.currentTarget || (typeof document !== "undefined" ? document.activeElement : null);
+  stopWatchError.value = "";
   stopModalOpen.value = true;
+  await nextTick();
+  modalsRef.value?.focusStopCancel?.();
 }
 
 function closeStopWatchModal() {
   if (saving.value) return;
   stopModalOpen.value = false;
+  stopWatchError.value = "";
+  const target = stopModalTriggerEl;
+  stopModalTriggerEl = null;
+  nextTick(() => {
+    focusIfUsable(target, activeQueueTabFallback);
+  });
 }
 
 async function confirmStopWatch() {
-  if (!session || saving.value) return;
+  if (!session || saving.value || undoingKeys.size > 0) return;
   const current = session;
   saving.value = true;
-  error.value = "";
+  stopWatchError.value = "";
+  actionError.value = "";
+  let stopFailed = false;
+  let stopSucceeded = false;
   try {
     const res = await stopVideoCommentWatch(current.videoId, {
       signal: current.controller.signal,
@@ -544,32 +877,59 @@ async function confirmStopWatch() {
     });
     if (session !== current) return;
     stopModalOpen.value = false;
+    stopModalTriggerEl = null;
     if (data.value) {
       data.value = {
         ...data.value,
         state: res?.data?.state || "PAUSED",
       };
     }
+    clearErrorToasts();
+    stopSucceeded = true;
     pushReceiptToast("已停止后续新评论巡检，当前已抓取待办仍可继续处理");
-    notifyCommentWatchUpdated();
+    emitWatchUpdate();
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "停止值守失败，请重试";
+      stopFailed = true;
+      const msg = extractRequestError(failure, "停止值守失败，请重试");
+      stopWatchError.value = msg;
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (stopSucceeded) {
+        nextTick(() => {
+          const topBtns = topActionsRef.value?.querySelectorAll?.("button:not([disabled])");
+          const fallbackBtn =
+            topBtns && topBtns.length > 0 ? topBtns[topBtns.length - 1] : activeQueueTabFallback();
+          fallbackBtn?.focus?.();
+        });
+      } else if (
+        stopFailed &&
+        stopModalOpen.value &&
+        typeof document !== "undefined" &&
+        document.activeElement === document.body
+      ) {
+        nextTick(() => {
+          modalsRef.value?.focusStopCancel?.();
+        });
+      }
+    }
   }
 }
 
 async function sendSingleItem(item) {
-  if (!session || saving.value || item.playerReplied) return;
+  if (!session || saving.value || undoingKeys.size > 0 || item.playerReplied) return;
   const text = replyFor(item).trim();
   if (!text || text.length > 500) return;
   const current = session;
   const cid = String(item.commentId);
   saving.value = true;
-  error.value = "";
+  actionError.value = "";
+  let shouldRestoreFocus = false;
   try {
     await approveCommentWatchItem(current.videoId, cid, text, {
       signal: current.controller.signal,
@@ -581,25 +941,40 @@ async function sendSingleItem(item) {
     selectedDraftIds.delete(cid);
     uncheckOverrideIds.delete(cid);
     pushReceiptToast(`已提交对「${item.authorNickname || "观众"}」的回复`);
-    notifyCommentWatchUpdated();
+    pendingDeliveryPollUntil = Date.now() + 90000;
+    emitWatchUpdate();
     await load(current);
+    clearErrorToasts();
+    shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "发送失败，请重试";
+      reportActionError(extractRequestError(failure, "发送失败，请重试"));
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && document.activeElement === document.body) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
   }
 }
 
 async function retryFailedItem(item) {
-  if (!session || saving.value) return;
+  if (!session || saving.value || undoingKeys.size > 0 || item.playerReplied) return;
   const text = replyFor(item).trim();
   if (!text || text.length > 500) return;
   const current = session;
   const cid = String(item.commentId);
   saving.value = true;
-  error.value = "";
+  actionError.value = "";
+  let shouldRestoreFocus = false;
   try {
     await retryCommentWatchItem(current.videoId, cid, text, {
       signal: current.controller.signal,
@@ -608,23 +983,38 @@ async function retryFailedItem(item) {
     if (session !== current) return;
     delete edits[cid];
     pushReceiptToast(`已重新提交「${item.authorNickname || "观众"}」的回复`);
-    notifyCommentWatchUpdated();
+    pendingDeliveryPollUntil = Date.now() + 90000;
+    emitWatchUpdate();
     await load(current);
+    clearErrorToasts();
+    shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "重新发送失败，请重试";
+      reportActionError(extractRequestError(failure, "重新发送失败，请重试"));
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && document.activeElement === document.body) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
   }
 }
 
 async function dismissSingleItem(item) {
-  if (!session || saving.value || item.playerReplied) return;
+  if (!session || saving.value || undoingKeys.size > 0) return;
   const current = session;
   const cid = String(item.commentId);
   saving.value = true;
-  error.value = "";
+  actionError.value = "";
+  let shouldRestoreFocus = false;
   try {
     const res = await batchDismissCommentWatch(current.videoId, [cid], {
       signal: current.controller.signal,
@@ -633,20 +1023,80 @@ async function dismissSingleItem(item) {
     if (session !== current) return;
     selectedManualIds.delete(cid);
     selectedDraftIds.delete(cid);
-    pushDismissUndoToast(res?.data ?? {});
-    notifyCommentWatchUpdated();
+    const dismissedIds = Array.isArray(res?.data?.dismissedIds) && res.data.dismissedIds.length
+      ? res.data.dismissedIds.map(String)
+      : [cid];
+    const batchKey = res?.data?.batchKey || res?.data?.graceEndsAt || "";
+    const graceEndsAt = res?.data?.graceEndsAt || null;
+    pushDismissUndoToast(dismissedIds, Number(res?.data?.dismissedCount) || dismissedIds.length, batchKey, graceEndsAt);
+    emitWatchUpdate();
     await load(current);
+    clearErrorToasts();
+    shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "忽略失败，请重试";
+      reportActionError(extractRequestError(failure, "忽略失败，请重试"));
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && document.activeElement === document.body) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
+  }
+}
+
+async function archivePlayerRepliedItem(item) {
+  if (!session || saving.value || undoingKeys.size > 0) return;
+  const current = session;
+  const cid = String(item.commentId);
+  saving.value = true;
+  actionError.value = "";
+  let shouldRestoreFocus = false;
+  try {
+    await archiveWatchItem(current.videoId, cid, {
+      signal: current.controller.signal,
+      authUserId: current.actor,
+    });
+    if (session !== current) return;
+    delete edits[cid];
+    selectedManualIds.delete(cid);
+    selectedDraftIds.delete(cid);
+    uncheckOverrideIds.delete(cid);
+    pushReceiptToast("已移入已处理（播放页已回）");
+    emitWatchUpdate();
+    await load(current);
+    clearErrorToasts();
+    shouldRestoreFocus = true;
+  } catch (failure) {
+    if (!isAbortError(failure) && session === current) {
+      reportActionError(extractRequestError(failure, "归档失败，请重试"));
+      emitWatchUpdate();
+      await load(current, true);
+    }
+  } finally {
+    if (session === current) {
+      saving.value = false;
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && document.activeElement === document.body) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
   }
 }
 
 async function batchDismissSelected(mode) {
-  if (!session || saving.value) return;
+  if (!session || saving.value || undoingKeys.size > 0) return;
   const ids =
     mode === "manual"
       ? selectableManualItems.value
@@ -657,40 +1107,83 @@ async function batchDismissSelected(mode) {
 
   const current = session;
   saving.value = true;
-  error.value = "";
+  actionError.value = "";
   batchConfirmOpen.value = false;
+  let shouldRestoreFocus = false;
   try {
     const res = await batchDismissCommentWatch(current.videoId, ids, {
       signal: current.controller.signal,
       authUserId: current.actor,
     });
     if (session !== current) return;
+    const dismissedIds = Array.isArray(res?.data?.dismissedIds)
+      ? res.data.dismissedIds.map(String)
+      : ids;
+    const count = Number(res?.data?.dismissedCount) || dismissedIds.length;
     if (mode === "manual") selectedManualIds.clear();
     else {
       selectedDraftIds.clear();
       uncheckOverrideIds.clear();
     }
-    pushDismissUndoToast(res?.data ?? {});
-    notifyCommentWatchUpdated();
+    clearErrorToasts();
+    if (dismissedIds.length > 0) {
+      const batchKey = res?.data?.batchKey || res?.data?.graceEndsAt || "";
+      const graceEndsAt = res?.data?.graceEndsAt || null;
+      pushDismissUndoToast(dismissedIds, count, batchKey, graceEndsAt);
+    }
+    emitWatchUpdate();
     await load(current);
+    shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "批量忽略失败，请重试";
+      reportActionError(extractRequestError(failure, "批量忽略失败，请重试"));
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
   }
 }
 
 function toggleBatchConfirmPopover() {
-  if (selectedDraftCount.value === 0 || saving.value || !canSendReply.value || hasInvalidSelectedDraft.value) {
+  if (
+    selectedDraftCount.value === 0 ||
+    saving.value ||
+    undoingKeys.size > 0 ||
+    !canSendReply.value ||
+    hasInvalidSelectedDraft.value
+  ) {
     return;
   }
   batchConfirmOpen.value = !batchConfirmOpen.value;
+  if (batchConfirmOpen.value) {
+    nextTick(() => {
+      batchConfirmCancelBtnRef.value?.focus?.();
+    });
+  }
+}
+
+function closeBatchConfirmPopover({ restoreFocus = false } = {}) {
+  if (!batchConfirmOpen.value) return;
+  batchConfirmOpen.value = false;
+  if (restoreFocus) {
+    nextTick(() => {
+      batchConfirmTriggerRef.value?.focus?.();
+    });
+  }
 }
 
 async function confirmBatchApprove() {
-  if (!session || saving.value || selectedDraftCount.value === 0) return;
+  if (!session || saving.value || undoingKeys.size > 0 || selectedDraftCount.value === 0 || !canSendReply.value) return;
   const payloadItems = selectedDraftRows.value.map((it) => ({
     commentId: String(it.commentId),
     text: replyFor(it).trim(),
@@ -700,13 +1193,15 @@ async function confirmBatchApprove() {
   const current = session;
   batchConfirmOpen.value = false;
   saving.value = true;
-  error.value = "";
+  actionError.value = "";
+  let shouldRestoreFocus = false;
   try {
     const res = await batchApproveCommentWatch(current.videoId, payloadItems, {
       signal: current.controller.signal,
       authUserId: current.actor,
     });
     if (session !== current) return;
+    clearErrorToasts();
     const result = res?.data || {};
     for (const p of payloadItems) {
       delete edits[p.commentId];
@@ -715,36 +1210,71 @@ async function confirmBatchApprove() {
     }
     const skipped = Array.isArray(result.skippedItems) ? result.skippedItems : [];
     if (skipped.length > 0) {
-      const deletedCount = skipped.filter((s) => s.reason === "DELETED").length;
-      const repliedCount = skipped.filter((s) => s.reason === "PLAYER_REPLIED").length;
       pushReceiptToast(
-        `已排队 ${Number(result.queuedCount) || 0} 条，跳过 ${skipped.length} 条（已删 ${deletedCount} · 播放页已回 ${repliedCount}）`
+        `已排队 ${Number(result.queuedCount) || 0} 条，跳过 ${skipped.length} 条${formatSkipSummary(skipped)}`
       );
+    } else if (Number(result.queuedCount) > 0) {
+      livePoliteAnnouncement.value = `已排队 ${Number(result.queuedCount)} 条回复，10 秒内可撤销`;
     }
-    notifyCommentWatchUpdated();
+    if (
+      Number(result.queuedCount) > 0 &&
+      result.graceEndsAt &&
+      Array.isArray(result.queuedIds) &&
+      result.queuedIds.length > 0 &&
+      data.value
+    ) {
+      const batchKey = String(result.graceEndsAt);
+      const existing = Array.isArray(data.value.activeBatches) ? data.value.activeBatches : [];
+      if (!existing.some((b) => String(b.batchKey) === batchKey)) {
+        data.value = {
+          ...data.value,
+          activeBatches: [
+            ...existing,
+            {
+              batchKey,
+              graceEndsAt: result.graceEndsAt,
+              commentIds: result.queuedIds.map(String),
+              count: Number(result.queuedCount),
+            },
+          ],
+        };
+        nowMs.value = Date.now();
+        hadActiveServerBatches = liveBatches.value.length > 0;
+      }
+    }
+    if (Number(result.queuedCount) > 0) {
+      pendingDeliveryPollUntil = Date.now() + 90000;
+    }
+    emitWatchUpdate();
     await load(current);
+    shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "批量发送失败，请重试";
+      reportActionError(extractRequestError(failure, "批量发送失败，请重试"));
+      emitWatchUpdate();
+      await load(current, true);
+      shouldRestoreFocus = true;
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
   }
 }
 
-function showUndoReceipt(result, dismiss = false) {
-  const { revertedCount = 0, alreadySentCount = 0, skippedCount = 0 } = result ?? {};
-  const action = dismiss ? "撤销忽略" : "撤回";
-  const parts = [revertedCount ? `已${action} ${revertedCount} 条` : `${action}未生效`];
-  if (alreadySentCount) parts.push(`${alreadySentCount} 条已发出`);
-  if (skippedCount) parts.push(`${skippedCount} 条已过期或状态已变化`);
-  pushReceiptToast(parts.join("，"));
-}
-
 async function undoApproveBatch(batch) {
-  if (!session || !batch || undoingKeys.has(batch.batchKey)) return;
+  if (!session || !batch || saving.value || undoingKeys.has(batch.batchKey)) return;
   const current = session;
   undoingKeys.add(batch.batchKey);
+  actionError.value = "";
+  let shouldRestoreFocus = false;
   try {
     const res = await batchUndoCommentWatch(
       current.videoId,
@@ -759,23 +1289,50 @@ async function undoApproveBatch(batch) {
       }
     );
     if (session !== current) return;
+    clearErrorToasts();
     closedBatchKeys.delete(batch.batchKey);
-    showUndoReceipt(res?.data);
-    notifyCommentWatchUpdated();
+    const reverted = Number(res?.data?.revertedCount) || 0;
+    const alreadySent = Number(res?.data?.alreadySentCount) || 0;
+    const skippedUndo = Number(res?.data?.skippedCount) || 0;
+    if (alreadySent > 0 || skippedUndo > 0) {
+      const extras = [];
+      if (alreadySent > 0) extras.push(`${alreadySent} 条已发出`);
+      if (skippedUndo > 0) extras.push(`${skippedUndo} 条已进入发送重试或无法撤回`);
+      pushReceiptToast(`已撤回 ${reverted} 条，另有 ${extras.join("、")}`);
+    } else if (reverted === 0) {
+      pushReceiptToast("该批次已无可撤回的记录");
+    } else {
+      pushReceiptToast(`已撤回 ${reverted} 条回复，已改字内容已完整保留`);
+    }
+    emitWatchUpdate();
     await load(current);
+    shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "撤回批次失败，请重试";
+      reportActionError(extractRequestError(failure, "撤回批次失败，请重试"));
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
-    undoingKeys.delete(batch.batchKey);
+    if (session === current) {
+      undoingKeys.delete(batch.batchKey);
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
   }
 }
 
 async function undoDismissToast(toast) {
-  if (!session || !toast || undoingKeys.has(toast.id)) return;
+  if (!session || !toast || saving.value || undoingKeys.has(toast.id)) return;
   const current = session;
   undoingKeys.add(toast.id);
+  actionError.value = "";
+  let shouldRestoreFocus = false;
   try {
     const res = await batchUndoCommentWatch(
       current.videoId,
@@ -790,16 +1347,51 @@ async function undoDismissToast(toast) {
       }
     );
     if (session !== current) return;
+    clearErrorToasts();
     closeDismissUndoToast(toast.id);
-    showUndoReceipt(res?.data, true);
-    notifyCommentWatchUpdated();
+    const reverted = Number(res?.data?.revertedCount) || 0;
+    const skipped = Number(res?.data?.skippedCount) || 0;
+    if (skipped > 0) {
+      pushReceiptToast(
+        reverted > 0
+          ? `已撤销忽略，${reverted} 条已还原，另有 ${skipped} 条已删除或状态已变更`
+          : `未能还原：${skipped} 条原评论已删除或状态已变更`
+      );
+    } else if (reverted === 0) {
+      pushReceiptToast("该批忽略记录已无可还原的条目");
+    } else {
+      pushReceiptToast(`已撤销忽略，${reverted} 条记录已还原到原队列`);
+    }
+    emitWatchUpdate();
     await load(current);
+    shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "撤销忽略失败，请重试";
+      reportActionError(extractRequestError(failure, "撤销忽略失败，请重试"));
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
-    undoingKeys.delete(toast.id);
+    if (session === current) {
+      undoingKeys.delete(toast.id);
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
+  }
+}
+
+let selfEmittingWatchUpdate = false;
+function emitWatchUpdate() {
+  selfEmittingWatchUpdate = true;
+  try {
+    notifyCommentWatchUpdated();
+  } finally {
+    selfEmittingWatchUpdate = false;
   }
 }
 
@@ -813,12 +1405,46 @@ function handleDocumentPointerDown(event) {
   }
 }
 
+function handleDocumentFocusIn(event) {
+  if (
+    batchConfirmOpen.value &&
+    !saving.value &&
+    batchConfirmWrapRef.value &&
+    !batchConfirmWrapRef.value.contains(event.target)
+  ) {
+    batchConfirmOpen.value = false;
+  }
+}
+
 function handleDocumentKeydown(event) {
+  if (event.defaultPrevented || isImeComposing(event)) return;
+  if (event.key === "Tab") {
+    if (clearChatModalOpen.value) {
+      trapDialogTabKey(modalsRef.value?.clearChatCardRef, event);
+    } else if (stopModalOpen.value) {
+      trapDialogTabKey(modalsRef.value?.stopCardRef, event);
+    }
+    return;
+  }
   if (event.key === "Escape") {
     if (batchConfirmOpen.value) {
-      batchConfirmOpen.value = false;
+      event.preventDefault();
+      closeBatchConfirmPopover({ restoreFocus: true });
+    } else if (clearChatModalOpen.value && !saving.value) {
+      event.preventDefault();
+      closeClearChatModal();
     } else if (stopModalOpen.value && !saving.value) {
-      stopModalOpen.value = false;
+      event.preventDefault();
+      closeStopWatchModal();
+    }
+  }
+}
+
+function handleVisibilityChange() {
+  if (typeof document !== "undefined" && !document.hidden && session) {
+    if (!loading.value && !saving.value && undoingKeys.size === 0) {
+      nowMs.value = Date.now();
+      load(session, true, true);
     }
   }
 }
@@ -826,24 +1452,44 @@ function handleDocumentKeydown(event) {
 watch(
   () => [props.videoId, user.isLogin, user.user?.userId],
   ([videoId, loggedIn, actor]) => {
+    if (!isValidWatchVideoId(videoId)) {
+      session?.controller.abort();
+      session?.loadController?.abort();
+      session = null;
+      data.value = null;
+      router?.replace?.({ path: "/platform/comment", query: { tab: "watch" } })?.catch?.(() => {});
+      return;
+    }
     session?.controller.abort();
     session?.loadController?.abort();
     data.value = null;
     loading.value = false;
     saving.value = false;
-    error.value = "";
-    requestedTab.value = "auto";
-    activeQueue.value = "manual";
+    loadError.value = "";
+    actionError.value = "";
+    const initialTab = readRouteTab();
+    requestedTab.value = initialTab;
+    activeQueue.value = initialTab === "auto" ? "manual" : initialTab;
+    loadedQueue.value = "";
+    loadedHistoryFilter.value = "all";
     page.value = 1;
     hidePlayerReplied.value = false;
     historyFilter.value = "all";
+    clearChatModalOpen.value = false;
+    clearChatError.value = "";
+    clearChatTriggerEl = null;
     stopModalOpen.value = false;
+    stopWatchError.value = "";
+    stopModalTriggerEl = null;
+    hadActiveServerBatches = false;
+    pendingDeliveryPollUntil = 0;
     clearPageSelections();
     expandedReplyIds.clear();
     closedBatchKeys.clear();
     undoingKeys.clear();
     dismissUndoToasts.value = [];
-    receiptToasts.value = [];
+    clearReceiptToasts();
+    clearErrorToasts();
     for (const k of Object.keys(edits)) delete edits[k];
 
     session = loggedIn
@@ -859,17 +1505,97 @@ watch(
   { immediate: true }
 );
 
+watch(
+  () => clearChatModalOpen.value || stopModalOpen.value,
+  (open) => {
+    syncBodyScrollLock(open);
+  }
+);
+
+watch(
+  () => router?.currentRoute?.value?.query?.tab,
+  () => {
+    if (!session) return;
+    if (data.value && !data.value.available) return;
+    const nextTab = readRouteTab();
+    if (nextTab !== "auto" && (nextTab !== activeQueue.value || requestedTab.value !== nextTab)) {
+      switchQueueTab(nextTab);
+    }
+  }
+);
+
 onMounted(() => {
+  unsubscribeWatch = subscribeCommentWatchUpdates(() => {
+    if (selfEmittingWatchUpdate) return;
+    if (session && !loading.value && !saving.value && undoingKeys.size === 0) {
+      load(session, true, false);
+    }
+  });
   if (typeof document !== "undefined") {
+    document.addEventListener("pointerdown", handleDocumentPointerDown);
     document.addEventListener("mousedown", handleDocumentPointerDown);
+    document.addEventListener("focusin", handleDocumentFocusIn);
     document.addEventListener("keydown", handleDocumentKeydown);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
   }
   tickTimer = setInterval(() => {
-    nowMs.value = Date.now();
-    if (hadActiveServerBatches && liveBatches.value.length === 0 && session && !saving.value && !loading.value) {
+    const now = Date.now();
+    const visible = typeof document === "undefined" || !document.hidden;
+    const hasCountdowns =
+      hadActiveServerBatches || liveBatches.value.length > 0 || dismissUndoToasts.value.length > 0;
+    const activeBeforeTick = typeof document !== "undefined" ? document.activeElement : null;
+    const focusedBatchKeyBeforeTick =
+      activeBeforeTick && toastStackCompRef.value?.containsElement?.(activeBeforeTick)
+        ? activeBeforeTick.closest?.("[data-wb-batch-id]")?.getAttribute?.("data-wb-batch-id") || ""
+        : "";
+    if (visible && (hasCountdowns || now - lastHourMinuteTick >= 60000)) {
+      nowMs.value = now;
+      lastHourMinuteTick = now;
+    }
+    let batchFocusRestored = false;
+    if (
+      focusedBatchKeyBeforeTick &&
+      !liveBatches.value.some((b) => String(b.batchKey) === focusedBatchKeyBeforeTick)
+    ) {
+      batchFocusRestored = true;
+      restoreFocusAfterToastClose(undefined, true);
+    }
+    const expiredDismiss = dismissUndoToasts.value.filter((t) => t.expiresAt <= now);
+    if (expiredDismiss.length > 0) {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      const hadFocusInExpired = Boolean(
+        active &&
+        expiredDismiss.some((t) => {
+          const card = document.querySelector(`[data-wb-dismiss-id="${t.id}"]`);
+          return card && (active === card || card.contains?.(active));
+        })
+      );
+      dismissUndoToasts.value = dismissUndoToasts.value.filter((t) => t.expiresAt > now);
+      if (hadFocusInExpired) {
+        restoreFocusAfterToastClose(undefined, true);
+      }
+    }
+    if (
+      hadActiveServerBatches &&
+      liveBatches.value.length === 0 &&
+      session &&
+      !saving.value &&
+      !loading.value &&
+      undoingKeys.size === 0
+    ) {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      const hadFocusInBatch = Boolean(
+        !batchFocusRestored &&
+        active &&
+        toastStackCompRef.value?.containsElement?.(active) &&
+        active.closest?.("[data-wb-batch-id]")
+      );
       hadActiveServerBatches = false;
-      notifyCommentWatchUpdated();
-      load(session, true);
+      if (hadFocusInBatch) {
+        restoreFocusAfterToastClose(undefined, true);
+      }
+      emitWatchUpdate();
+      load(session, true, true);
     }
   }, 1000);
   pollTimer = setInterval(() => {
@@ -877,12 +1603,14 @@ onMounted(() => {
       session &&
       !saving.value &&
       !loading.value &&
+      undoingKeys.size === 0 &&
       (typeof document === "undefined" || !document.hidden) &&
       (data.value?.state === "ACTIVE" ||
         liveBatches.value.length > 0 ||
-        items.value.some((it) => it.state === "APPROVED"))
+        items.value.some((it) => it.state === "APPROVED") ||
+        Date.now() < pendingDeliveryPollUntil)
     ) {
-      load(session, true);
+      load(session, true, true);
     }
   }, 10000);
 });
@@ -892,11 +1620,19 @@ onBeforeUnmount(() => {
   session?.controller.abort();
   session?.loadController?.abort();
   session = null;
+  pendingDeliveryPollUntil = 0;
+  queueBtnRefs.value = [];
   clearInterval(pollTimer);
   clearInterval(tickTimer);
+  unsubscribeWatch?.();
+  clearReceiptToasts();
+  syncBodyScrollLock(false);
   if (typeof document !== "undefined") {
+    document.removeEventListener("pointerdown", handleDocumentPointerDown);
     document.removeEventListener("mousedown", handleDocumentPointerDown);
+    document.removeEventListener("focusin", handleDocumentFocusIn);
     document.removeEventListener("keydown", handleDocumentKeydown);
+    document.removeEventListener("visibilitychange", handleVisibilityChange);
   }
 });
 </script>
@@ -916,19 +1652,21 @@ onBeforeUnmount(() => {
             <path d="M19 12H5m7-7-7 7 7 7" />
           </svg>
         </button>
-        <h1 class="wb-video-title">{{ data?.videoTitle || "评论值守" }}</h1>
+        <h1 class="wb-video-title" :title="data?.videoTitle || undefined">
+          {{ data?.videoTitle || "评论值守" }}
+        </h1>
         <span v-if="data?.available" class="tag" :class="statusPill.cls">{{
           statusPill.text
         }}</span>
       </div>
 
-      <div v-if="data?.available && data.published" class="wb-top-actions">
+      <div v-if="data?.available && data.published" ref="topActionsRef" class="wb-top-actions">
         <button
           v-if="data.state === 'ACTIVE'"
           type="button"
           class="btn btn-sm"
-          :disabled="saving || loading"
-          @click="openStopWatchModal"
+          :disabled="saving || loading || undoingKeys.size > 0"
+          @click="openStopWatchModal($event)"
         >
           停止值守
         </button>
@@ -936,7 +1674,7 @@ onBeforeUnmount(() => {
           v-else-if="data.state === 'PAUSED' || data.state === 'ENDED' || data.state === 'STOPPED'"
           type="button"
           class="btn btn-primary btn-sm"
-          :disabled="saving || loading"
+          :disabled="saving || loading || undoingKeys.size > 0"
           @click="enableOrResumeWatch"
         >
           重新开启
@@ -945,7 +1683,7 @@ onBeforeUnmount(() => {
           v-else
           type="button"
           class="btn btn-primary btn-sm"
-          :disabled="saving || loading"
+          :disabled="saving || loading || undoingKeys.size > 0"
           @click="enableOrResumeWatch"
         >
           开启值守
@@ -953,41 +1691,68 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div v-if="error" class="wb-error-banner" role="alert">
-      <span>{{ error }}</span>
-      <button type="button" class="btn btn-sm" @click="load(session)">重试</button>
+    <div v-if="loadError" class="wb-error-banner" role="alert">
+      <span>{{ loadError }}</span>
+      <button type="button" class="btn btn-sm" :disabled="loading" @click="load(session)">重试</button>
     </div>
 
-    <div v-if="loading && !data" class="wb-loading-box" role="status">
+    <div v-if="actionError" class="wb-error-banner" role="alert">
+      <span>{{ actionError }}</span>
+      <button type="button" class="btn btn-sm" @click="dismissActionErrorBanner">关闭</button>
+    </div>
+
+    <div v-if="!user.isLogin" class="wb-loading-box wb-state-box" role="alert">
+      <p class="wb-state-msg">当前未登录，请先登录后查看评论值守工作台。</p>
+      <router-link to="/" class="btn btn-primary btn-sm wb-state-link">返回首页</router-link>
+    </div>
+
+    <div v-else-if="loading && !data" class="wb-loading-box" role="status">
       正在加载值守工作台…
     </div>
 
-    <div v-else-if="data && !data.available" class="wb-unavailable-box">
-      此站点尚未启用评论值守。
+    <div v-else-if="data && !data.available" class="wb-unavailable-box wb-state-box">
+      <p class="wb-state-msg">此站点尚未启用评论值守。</p>
+      <button type="button" class="btn btn-sm" @click="goBackToCommentPortal">返回评论管理</button>
     </div>
 
     <div v-else-if="data?.available" class="wb-shell">
       <div class="wb-command-bar" role="toolbar" aria-label="评论值守队列与操作">
-        <div class="queue-segmented" role="group" aria-label="评论处理队列">
-          <button
-            v-for="(q, idx) in QUEUE_TABS"
-            :key="q.id"
-            :ref="(el) => { if (el) queueBtnRefs[idx] = el; }"
-            type="button"
-            class="queue-btn"
-            :aria-pressed="activeQueue === q.id"
-            :tabindex="activeQueue === q.id ? 0 : -1"
-            @click="switchQueueTab(q.id)"
-            @keydown="onQueueKeydown($event, idx)"
-          >
-            <span class="q-dot" :class="q.dotClass" aria-hidden="true" />
-            <span>{{ q.label }}</span>
-            <span class="q-count" :class="q.dotClass">{{ counts[q.countKey] }}</span>
-          </button>
+        <div class="wb-queue-group">
+          <div class="queue-segmented" role="group" aria-label="评论处理队列">
+            <button
+              v-for="(q, idx) in QUEUE_TABS"
+              :key="q.id"
+              :ref="(el) => setQueueBtnRef(idx, el)"
+              type="button"
+              class="queue-btn"
+              :aria-pressed="activeQueue === q.id"
+              :disabled="saving || undoingKeys.size > 0"
+              @click="switchQueueTab(q.id)"
+              @keydown="onQueueKeydown($event, idx)"
+            >
+              <span class="q-dot" :class="q.dotClass" aria-hidden="true" />
+              <span>{{ q.label }}</span>
+              <span class="q-count" :class="q.dotClass">{{ counts[q.countKey] }}</span>
+            </button>
+          </div>
+          <span v-if="activeQueue !== 'history' && counts.playerReplied > 0" class="tag tag-green wb-replied-pill">
+            另有 {{ counts.playerReplied }} 条播放页已回
+          </span>
         </div>
 
         <div v-if="activeQueue === 'failed'" class="wb-cmd-group">
           <span class="wb-failed-note">仅支持单条修改重发或忽略（不含批量发送）</span>
+          <span role="separator" aria-orientation="vertical" class="wb-toolbar-sep" />
+          <button
+            type="button"
+            class="btn btn-sm"
+            :class="{ 'btn-soft-brand': hidePlayerReplied }"
+            :aria-pressed="hidePlayerReplied"
+            :disabled="loading || saving || undoingKeys.size > 0"
+            @click="toggleHidePlayerReplied"
+          >
+            {{ hidePlayerReplied ? "显示已回" : "隐藏已回" }}
+          </button>
         </div>
 
         <div v-else-if="activeQueue === 'manual'" class="wb-cmd-group">
@@ -997,24 +1762,34 @@ onBeforeUnmount(() => {
               class="cb-modern"
               :checked="isAllManualSelected"
               :indeterminate.prop="isManualIndeterminate"
-              :disabled="selectableManualItems.length === 0 || saving"
+              :disabled="selectableManualItems.length === 0 || saving || undoingKeys.size > 0"
               @change="toggleSelectAllManual($event.target.checked)"
             />
-            <span>全选</span>
+            <span>全选本页</span>
           </label>
           <button
             type="button"
             class="btn btn-sm"
-            :disabled="selectedManualCount === 0 || saving"
+            :disabled="selectedManualCount === 0 || saving || undoingKeys.size > 0"
             @click="batchDismissSelected('manual')"
           >
             忽略 ({{ selectedManualCount }})
+          </button>
+          <button
+            type="button"
+            class="btn btn-amber-outline btn-sm"
+            :disabled="counts.chat === 0 || saving || undoingKeys.size > 0"
+            @click="openClearChatModal($event)"
+          >
+            清闲聊 ({{ counts.chat }})
           </button>
           <span role="separator" aria-orientation="vertical" class="wb-toolbar-sep" />
           <button
             type="button"
             class="btn btn-sm"
-            :disabled="loading || saving"
+            :class="{ 'btn-soft-brand': hidePlayerReplied }"
+            :aria-pressed="hidePlayerReplied"
+            :disabled="loading || saving || undoingKeys.size > 0"
             @click="toggleHidePlayerReplied"
           >
             {{ hidePlayerReplied ? "显示已回" : "隐藏已回" }}
@@ -1028,7 +1803,7 @@ onBeforeUnmount(() => {
               class="cb-modern"
               :checked="isAllDraftsSelected"
               :indeterminate.prop="isDraftIndeterminate"
-              :disabled="selectableDraftItems.length === 0 || saving"
+              :disabled="selectableDraftItems.length === 0 || saving || undoingKeys.size > 0"
               @change="toggleSelectAllDrafts($event.target.checked)"
             />
             <span>全选本页</span>
@@ -1038,7 +1813,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="btn btn-sm"
-            :disabled="selectedDraftCount === 0 || saving"
+            :disabled="selectedDraftCount === 0 || saving || undoingKeys.size > 0"
             @click="batchDismissSelected('draft')"
           >
             忽略 ({{ selectedDraftCount }})
@@ -1046,15 +1821,20 @@ onBeforeUnmount(() => {
 
           <div ref="batchConfirmWrapRef" class="confirm-popover-anchor">
             <button
+              ref="batchConfirmTriggerRef"
               type="button"
               class="btn btn-primary btn-sm"
               :disabled="
                 selectedDraftCount === 0 ||
                 saving ||
+                undoingKeys.size > 0 ||
                 !canSendReply ||
                 hasInvalidSelectedDraft
               "
+              aria-haspopup="dialog"
+              aria-controls="batch-confirm-popover"
               :aria-expanded="batchConfirmOpen"
+              :title="hasInvalidSelectedDraft ? '请先补全或精简所选空白/超长回复' : undefined"
               @click="toggleBatchConfirmPopover"
             >
               批量发送 ({{ selectedDraftCount }})
@@ -1062,6 +1842,7 @@ onBeforeUnmount(() => {
 
             <div
               v-if="batchConfirmOpen"
+              id="batch-confirm-popover"
               class="confirm-popover"
               role="dialog"
               aria-label="批量发送确认"
@@ -1074,16 +1855,17 @@ onBeforeUnmount(() => {
               </div>
               <div class="confirm-pop-actions">
                 <button
+                  ref="batchConfirmCancelBtnRef"
                   type="button"
                   class="btn btn-sm"
-                  @click="batchConfirmOpen = false"
+                  @click="closeBatchConfirmPopover({ restoreFocus: true })"
                 >
                   取消
                 </button>
                 <button
                   type="button"
                   class="btn btn-primary btn-sm"
-                  :disabled="saving"
+                  :disabled="saving || undoingKeys.size > 0 || selectedDraftCount === 0 || !canSendReply || hasInvalidSelectedDraft"
                   @click="confirmBatchApprove"
                 >
                   确认发送
@@ -1091,6 +1873,17 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
+          <span role="separator" aria-orientation="vertical" class="wb-toolbar-sep" />
+          <button
+            type="button"
+            class="btn btn-sm"
+            :class="{ 'btn-soft-brand': hidePlayerReplied }"
+            :aria-pressed="hidePlayerReplied"
+            :disabled="loading || saving || undoingKeys.size > 0"
+            @click="toggleHidePlayerReplied"
+          >
+            {{ hidePlayerReplied ? "显示已回" : "隐藏已回" }}
+          </button>
         </div>
 
         <div v-else-if="activeQueue === 'history'" class="wb-cmd-group">
@@ -1102,11 +1895,12 @@ onBeforeUnmount(() => {
               class="seg-btn"
               :class="{ active: historyFilter === f.id }"
               :aria-pressed="historyFilter === f.id"
+              :disabled="saving || undoingKeys.size > 0"
               @click="selectHistoryFilter(f.id)"
             >
               {{
-                f.id === "pending_send" && liveBatches.length > 0
-                  ? `待发送 (${liveBatches.length})`
+                f.id === "pending_send" && liveBatchCommentCount > 0
+                  ? `待发送 (${liveBatchCommentCount})`
                   : f.label
               }}
             </button>
@@ -1114,13 +1908,15 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-if="data.state === 'PAUSED'" class="stopped-banner-strip">
+      <div v-if="!data.published" class="stopped-banner-strip">
+        <span>该视频当前未处于已发布状态，暂不可发送回复。</span>
+      </div>
+      <div v-else-if="data.state === 'PAUSED'" class="stopped-banner-strip">
         <span>已手动停止后续新评论巡检；当前未处理待办仍可在各队列中继续处理完毕。</span>
         <button
-          v-if="data.published"
           type="button"
           class="btn btn-sm"
-          :disabled="saving"
+          :disabled="saving || loading || undoingKeys.size > 0"
           @click="enableOrResumeWatch"
         >
           重新开启值守
@@ -1129,17 +1925,16 @@ onBeforeUnmount(() => {
       <div v-else-if="data.state === 'NONE' || data.state === 'STOPPED'" class="stopped-banner-strip">
         <span>当前未开启新评论自动巡检，开启后将自动收集接下来 72 小时的新评论。</span>
         <button
-          v-if="data.published"
           type="button"
           class="btn btn-sm"
-          :disabled="saving"
+          :disabled="saving || loading || undoingKeys.size > 0"
           @click="enableOrResumeWatch"
         >
-          开启评论值守
+          开启值守
         </button>
       </div>
 
-      <div class="wb-feed-stage">
+      <div class="wb-feed-stage" :aria-busy="loading ? 'true' : 'false'">
         <div
           v-if="
             activeQueue === 'history' &&
@@ -1161,7 +1956,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="btn btn-sm"
-              :disabled="undoingKeys.has(batch.batchKey)"
+              :disabled="saving || undoingKeys.has(batch.batchKey)"
               @click="undoApproveBatch(batch)"
             >
               撤销该批
@@ -1175,6 +1970,7 @@ onBeforeUnmount(() => {
 
         <div
           v-else-if="
+            !loadError &&
             !items.length &&
             !(activeQueue === 'history' && historyFilter === 'pending_send' && liveBatches.length > 0)
           "
@@ -1183,318 +1979,75 @@ onBeforeUnmount(() => {
           <div class="empty-state-title">
             {{
               activeQueue === "failed"
-                ? "当前没有发送失败的记录"
+                ? hidePlayerReplied
+                  ? "已隐藏播放页已回复记录，当前无剩余发送失败记录"
+                  : "当前没有发送失败的记录"
                 : activeQueue === "manual"
-                ? "需人工队列已全部处理完毕"
+                ? hidePlayerReplied
+                  ? "已隐藏播放页已回复记录，当前无剩余需人工评论"
+                  : "需人工队列已全部处理完毕"
                 : activeQueue === "draft"
-                ? "当前没有待确认的草稿"
+                ? hidePlayerReplied
+                  ? "已隐藏播放页已回复记录，当前无剩余待确认草稿"
+                  : "当前没有待确认的草稿"
                 : "该分类下暂无已处理记录"
             }}
           </div>
+          <div class="empty-state-actions">
+            <button
+              v-if="(activeQueue === 'failed' || activeQueue === 'manual' || activeQueue === 'draft') && hidePlayerReplied"
+              type="button"
+              class="btn btn-sm"
+              :disabled="loading || saving || undoingKeys.size > 0"
+              @click="toggleHidePlayerReplied"
+            >
+              显示已回
+            </button>
+            <button
+              v-else-if="activeQueue === 'history' && historyFilter !== 'all'"
+              type="button"
+              class="btn btn-sm"
+              @click="selectHistoryFilter('all')"
+            >
+              查看全部已处理
+            </button>
+            <button
+              v-else-if="nextPendingQueueTarget"
+              type="button"
+              class="btn btn-sm"
+              @click="switchQueueTab(nextPendingQueueTarget.id)"
+            >
+              {{ nextPendingQueueTarget.label }}
+            </button>
+          </div>
         </div>
 
-        <template v-else-if="activeQueue === 'failed'">
-          <article
+        <template v-else-if="items.length">
+          <WatchCommentRow
             v-for="item in items"
-            :key="item.commentId"
-            class="comment-row"
-          >
-            <div class="comment-head">
-              <div class="comment-author">
-                <span class="avatar-circle failed-avatar">{{
-                  avatarChar(item.authorNickname)
-                }}</span>
-                <span class="comment-name">{{ item.authorNickname || "用户" }}</span>
-                <time class="comment-time">{{ formatWatchTime(item.createdAt) }}</time>
-              </div>
-              <div class="comment-tags">
-                <span class="tag tag-red">发送失败</span>
-              </div>
-            </div>
-            <p class="comment-body">{{ item.content ?? "原评论已删除" }}</p>
-            <div class="fail-reason-strip">
-              <span><strong>失败原因：</strong>{{ item.failReason || "发送请求失败，请修改或重试" }}</span>
-            </div>
-            <div class="reply-inline-bar">
-              <div class="reply-input-wrap">
-                <input
-                  class="reply-input"
-                  maxlength="500"
-                  :disabled="saving"
-                  :value="replyFor(item)"
-                  placeholder="修改回复内容后重新发送"
-                  @input="onTextEdit(item.commentId, $event.target.value)"
-                />
-                <span class="char-counter-inline">{{ replyFor(item).length }}/500</span>
-              </div>
-              <button
-                type="button"
-                class="btn btn-sm"
-                :disabled="saving"
-                @click="dismissSingleItem(item)"
-              >
-                忽略
-              </button>
-              <button
-                type="button"
-                class="btn btn-primary btn-sm"
-                :disabled="
-                  saving ||
-                  !canSendReply ||
-                  !replyFor(item).trim() ||
-                  replyFor(item).length > 500
-                "
-                @click="retryFailedItem(item)"
-              >
-                重新发送
-              </button>
-            </div>
-          </article>
-        </template>
-
-        <template v-else-if="activeQueue === 'manual'">
-          <article
-            v-for="item in items"
-            :key="item.commentId"
-            class="comment-row"
-            :class="{ 'grayed-out': item.playerReplied }"
-          >
-            <div class="comment-head">
-              <div class="comment-author">
-                <label class="cb-hit" :aria-label="`选择 ${item.authorNickname || '用户'} 的评论`">
-                  <input
-                    type="checkbox"
-                    class="cb-modern"
-                    :disabled="item.playerReplied || saving"
-                    :checked="!item.playerReplied && selectedManualIds.has(String(item.commentId))"
-                    @change="onManualCheckboxChange(item, $event.target.checked)"
-                  />
-                </label>
-                <span class="avatar-circle" :class="{ 'gray-avatar': item.playerReplied }">{{
-                  avatarChar(item.authorNickname)
-                }}</span>
-                <span class="comment-name">{{ item.authorNickname || "用户" }}</span>
-                <time class="comment-time">{{ formatWatchTime(item.createdAt) }}</time>
-              </div>
-              <div class="comment-tags">
-                <span
-                  v-if="(item.content || '').length > 600"
-                  class="tag tag-gray"
-                >超长评 (&gt;600字)</span>
-                <span v-if="item.playerReplied" class="tag tag-green">播放页已回</span>
-                <span v-else class="tag tag-amber">需人工处理</span>
-              </div>
-            </div>
-
-            <p class="comment-body">{{ item.content ?? "原评论已删除" }}</p>
-
-            <div v-if="item.playerReplied" class="player-reply-box">
-              <span>
-                <strong>播放页已回{{ item.playerReplyAt ? `（${formatWatchTime(item.playerReplyAt)}）` : "" }}：</strong>{{ formattedPlayerReplyText(item) }}
-              </span>
-              <button
-                v-if="isLongPlayerReply(item)"
-                type="button"
-                class="btn btn-icon-xs expand-reply-btn"
-                :class="{ expanded: isReplyExpanded(item.commentId) }"
-                :aria-expanded="isReplyExpanded(item.commentId)"
-                :aria-label="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
-                :title="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
-                @click="toggleReplyExpand(item.commentId)"
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2">
-                  <path d="m6 9 6 6 6-6" />
-                </svg>
-              </button>
-            </div>
-
-            <div class="reply-inline-bar">
-              <div class="reply-input-wrap">
-                <input
-                  v-if="item.playerReplied"
-                  class="reply-input"
-                  disabled
-                  value="播放页已回"
-                />
-                <template v-else>
-                  <input
-                    class="reply-input"
-                    maxlength="500"
-                    :disabled="saving"
-                    placeholder="输入回复内容"
-                    :value="manualReplyFor(item)"
-                    @input="onTextEdit(item.commentId, $event.target.value)"
-                  />
-                  <span class="char-counter-inline">{{ manualReplyFor(item).length }}/500</span>
-                </template>
-              </div>
-              <button
-                type="button"
-                class="btn btn-sm"
-                :disabled="item.playerReplied || saving"
-                @click="dismissSingleItem(item)"
-              >
-                忽略
-              </button>
-              <button
-                type="button"
-                class="btn btn-primary btn-sm"
-                :disabled="
-                  item.playerReplied ||
-                  saving ||
-                  !canSendReply ||
-                  !manualReplyFor(item).trim() ||
-                  manualReplyFor(item).length > 500
-                "
-                @click="sendSingleItem(item)"
-              >
-                发送
-              </button>
-            </div>
-          </article>
-        </template>
-
-        <template v-else-if="activeQueue === 'draft'">
-          <article
-            v-for="item in items"
-            :key="item.commentId"
-            class="comment-row"
-            :class="{
-              'grayed-out': item.playerReplied,
-              'edited-row': !item.playerReplied && isDraftEdited(item),
-              'selected-row': !item.playerReplied && selectedDraftIds.has(String(item.commentId)),
-            }"
-          >
-            <div class="comment-head">
-              <div class="comment-author">
-                <label class="cb-hit" :aria-label="`选择 ${item.authorNickname || '用户'} 的草稿`">
-                  <input
-                    type="checkbox"
-                    class="cb-modern"
-                    :disabled="item.playerReplied || saving"
-                    :checked="!item.playerReplied && selectedDraftIds.has(String(item.commentId))"
-                    @change="onDraftCheckboxChange(item, $event.target.checked)"
-                  />
-                </label>
-                <span class="avatar-circle" :class="{ 'gray-avatar': item.playerReplied }">{{
-                  avatarChar(item.authorNickname)
-                }}</span>
-                <span class="comment-name">{{ item.authorNickname || "用户" }}</span>
-                <time class="comment-time">{{ formatWatchTime(item.createdAt) }}</time>
-              </div>
-              <div class="comment-tags">
-                <span v-if="item.playerReplied" class="tag tag-green">播放页已回</span>
-                <span v-if="!item.playerReplied && isDraftEdited(item)" class="tag tag-brand">
-                  已改字
-                </span>
-                <span class="tag" :class="draftSourceLabel(item).cls">
-                  {{ draftSourceLabel(item).text }}
-                </span>
-              </div>
-            </div>
-
-            <p class="comment-body">{{ item.content ?? "原评论已删除" }}</p>
-
-            <div v-if="item.playerReplied" class="player-reply-box">
-              <span>
-                <strong>播放页已回{{ item.playerReplyAt ? `（${formatWatchTime(item.playerReplyAt)}）` : "" }}：</strong>{{ formattedPlayerReplyText(item) }}
-              </span>
-              <button
-                v-if="isLongPlayerReply(item)"
-                type="button"
-                class="btn btn-icon-xs expand-reply-btn"
-                :class="{ expanded: isReplyExpanded(item.commentId) }"
-                :aria-expanded="isReplyExpanded(item.commentId)"
-                :aria-label="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
-                :title="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
-                @click="toggleReplyExpand(item.commentId)"
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2">
-                  <path d="m6 9 6 6 6-6" />
-                </svg>
-              </button>
-            </div>
-
-            <div class="reply-inline-bar">
-              <div class="reply-input-wrap">
-                <input
-                  v-if="item.playerReplied"
-                  class="reply-input"
-                  disabled
-                  value="播放页已回"
-                />
-                <template v-else>
-                  <input
-                    class="reply-input"
-                    maxlength="500"
-                    :disabled="saving"
-                    :value="replyFor(item)"
-                    @input="onDraftInput(item, $event.target.value)"
-                  />
-                  <span class="char-counter-inline">{{ replyFor(item).length }}/500</span>
-                </template>
-              </div>
-              <button
-                type="button"
-                class="btn btn-sm"
-                :disabled="item.playerReplied || saving"
-                @click="dismissSingleItem(item)"
-              >
-                忽略
-              </button>
-              <button
-                type="button"
-                class="btn btn-primary btn-sm"
-                :disabled="
-                  item.playerReplied ||
-                  saving ||
-                  !canSendReply ||
-                  !replyFor(item).trim() ||
-                  replyFor(item).length > 500
-                "
-                @click="sendSingleItem(item)"
-              >
-                发送
-              </button>
-            </div>
-          </article>
-        </template>
-
-        <template v-else-if="activeQueue === 'history'">
-          <article
-            v-for="item in items"
-            :key="item.commentId"
-            class="comment-row"
-          >
-            <div class="comment-head">
-              <div class="comment-author">
-                <span class="avatar-circle gray-avatar">{{
-                  avatarChar(item.authorNickname)
-                }}</span>
-                <span class="comment-name">{{ item.authorNickname || "用户" }}</span>
-                <time class="comment-time">{{ formatWatchTime(item.createdAt) }}</time>
-              </div>
-              <div class="comment-tags">
-                <span v-if="historySourceLabel(item)" class="tag tag-gray">
-                  {{ historySourceLabel(item) }}
-                </span>
-                <span class="tag" :class="historyStateBadge(item).cls">
-                  {{ historyStateBadge(item).text }}
-                </span>
-              </div>
-            </div>
-            <p class="comment-body">{{ item.content ?? "原评论已删除" }}</p>
-            <div
-              v-if="item.playerReplyText || item.approvedText"
-              class="history-reply-quote"
-            >
-              <span>{{
-                item.playerReplied && item.playerReplyText
-                  ? `播放页回复：${item.playerReplyText}`
-                  : `回复内容：${item.approvedText}`
-              }}</span>
-            </div>
-          </article>
+            :key="`${activeQueue}:${item.commentId}`"
+            :queue="activeQueue"
+            :item="item"
+            :reply-text="replyFor(item)"
+            :selected="
+              activeQueue === 'draft'
+                ? selectedDraftIds.has(String(item.commentId))
+                : activeQueue === 'manual'
+                ? selectedManualIds.has(String(item.commentId))
+                : false
+            "
+            :edited="activeQueue === 'draft' && isDraftEdited(item)"
+            :expanded="isReplyExpanded(item.commentId)"
+            :saving="saving"
+            :undoing-active="undoingKeys.size > 0"
+            :can-send-reply="canSendReply"
+            @toggle-select="onRowToggleSelect"
+            @toggle-expand="toggleReplyExpand"
+            @archive="archivePlayerRepliedItem"
+            @input="onRowInput"
+            @dismiss="dismissSingleItem"
+            @submit="onRowSubmit"
+          />
         </template>
       </div>
 
@@ -1519,156 +2072,42 @@ onBeforeUnmount(() => {
       </footer>
     </div>
 
-    <div
-      v-if="stopModalOpen"
-      class="modal-overlay"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="stop-watch-modal-title"
-      @click.self="closeStopWatchModal"
-    >
-      <div class="dialog-card" :class="{ danger: totalPendingCount > 0 }">
-        <div class="dialog-head">
-          <div>
-            <h2 id="stop-watch-modal-title" class="dialog-title">
-              {{
-                totalPendingCount > 0
-                  ? `停止值守？当前仍有 ${totalPendingCount} 条未处理待办`
-                  : "确认停止评论值守？"
-              }}
-            </h2>
-            <div v-if="data?.videoTitle" class="dialog-sub">{{ data.videoTitle }}</div>
-          </div>
-          <button
-            type="button"
-            class="btn btn-icon"
-            aria-label="关闭窗口"
-            title="关闭"
-            :disabled="saving"
-            @click="closeStopWatchModal"
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2">
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
-          </button>
-        </div>
-        <div class="dialog-body">
-          <div class="dialog-notice-box" :class="{ amber: totalPendingCount > 0 }">
-            <strong>停止后将按以下方式处理：</strong><br />
-            1. 立即停止后续 72 小时新评论自动巡检；<br />
-            2. 当前已抓取的 <strong>{{ totalPendingCount }} 条待处理记录</strong>（含发送失败、需人工与 AI 待确认）完整保留，可继续处理，不会清零；<br />
-            3. 正在 10 秒倒计时的已批准批次仍可随时撤回，或按倒计时照常发出。
-          </div>
-        </div>
-        <div class="dialog-footer">
-          <button
-            type="button"
-            class="btn"
-            :disabled="saving"
-            @click="closeStopWatchModal"
-          >
-            继续值守
-          </button>
-          <button
-            type="button"
-            class="btn btn-danger-outline"
-            :disabled="saving"
-            @click="confirmStopWatch"
-          >
-            确认停止值守
-          </button>
-        </div>
-      </div>
-    </div>
+    <WatchWorkbenchModals
+      ref="modalsRef"
+      :clear-chat-open="clearChatModalOpen"
+      :stop-open="stopModalOpen"
+      :saving="saving"
+      :undoing-active="undoingKeys.size > 0"
+      :chat-count="counts.chat"
+      :pending-count="counts.pending"
+      :total-pending-count="totalPendingCount"
+      :video-title="data?.videoTitle || ''"
+      :clear-chat-preview-items="clearChatPreviewItems"
+      :clear-chat-action-limit="clearChatActionLimit"
+      :clear-chat-error="clearChatError"
+      :stop-watch-error="stopWatchError"
+      @close-clear-chat="closeClearChatModal"
+      @confirm-clear-chat="confirmClearChat"
+      @close-stop="closeStopWatchModal"
+      @confirm-stop="confirmStopWatch"
+    />
 
-    <div
-      v-if="visibleBatchToasts.length || liveDismissUndoToasts.length || receiptToasts.length"
-      class="wb-toast-stack"
-      role="region"
-      aria-label="操作反馈与撤回通知"
-    >
-      <div
-        v-for="batch in visibleBatchToasts"
-        :key="batch.batchKey"
-        class="toast-card toast-undo"
-      >
-        <div class="toast-row-inner">
-          <span class="toast-msg">
-            <strong>{{ batch.orderLabel }}</strong>将在
-            <strong>{{ batch.remainingSeconds }} 秒</strong>后发出
-          </span>
-          <div class="toast-actions">
-            <button
-              type="button"
-              class="btn btn-sm"
-              :disabled="undoingKeys.has(batch.batchKey)"
-              @click="undoApproveBatch(batch)"
-            >
-              撤销
-            </button>
-            <button
-              type="button"
-              class="btn btn-icon-xs"
-              aria-label="关闭通知"
-              title="关闭"
-              @click="closeBatchToast(batch.batchKey)"
-            >
-              ×
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div
-        v-for="dToast in liveDismissUndoToasts"
-        :key="dToast.id"
-        class="toast-card toast-undo"
-      >
-        <div class="toast-row-inner">
-          <span class="toast-msg">
-            已忽略 <strong>{{ dToast.count }}</strong> 条记录，<strong>{{ dToast.remainingSeconds }} 秒</strong>内可撤销
-          </span>
-          <div class="toast-actions">
-            <button
-              type="button"
-              class="btn btn-sm"
-              :disabled="undoingKeys.has(dToast.id)"
-              @click="undoDismissToast(dToast)"
-            >
-              撤销
-            </button>
-            <button
-              type="button"
-              class="btn btn-icon-xs"
-              aria-label="关闭通知"
-              title="关闭"
-              @click="closeDismissUndoToast(dToast.id)"
-            >
-              ×
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div
-        v-for="rToast in receiptToasts"
-        :key="rToast.id"
-        class="toast-card toast-receipt"
-      >
-        <div class="toast-row-inner">
-          <span class="toast-msg">{{ rToast.text }}</span>
-          <button
-            type="button"
-            class="btn btn-icon-xs"
-            aria-label="关闭通知"
-            title="关闭"
-            @click="closeReceiptToast(rToast.id)"
-          >
-            ×
-          </button>
-        </div>
-      </div>
-    </div>
+    <WatchToastStack
+      ref="toastStackCompRef"
+      :live-polite-announcement="livePoliteAnnouncement"
+      :error-toasts="errorToasts"
+      :visible-batch-toasts="visibleBatchToasts"
+      :live-dismiss-undo-toasts="liveDismissUndoToasts"
+      :receipt-toasts="receiptToasts"
+      :saving="saving"
+      :undoing-keys="undoingKeys"
+      @close-error="closeErrorToast"
+      @undo-approve="undoApproveBatch"
+      @close-batch="closeBatchToast"
+      @undo-dismiss="undoDismissToast"
+      @close-dismiss="closeDismissUndoToast"
+      @close-receipt="closeReceiptToast"
+    />
   </section>
 </template>
 
@@ -1677,13 +2116,14 @@ onBeforeUnmount(() => {
   --brand: #b45538;
   --brand-hover: #9f462b;
   --brand-soft: #fdf2ee;
+  --brand-soft-text: #a84c31;
   --brand-border: #f0cfc3;
   --bg-command: #eef2f7;
   --bg-slot: #e2e7f0;
-  --red: #d93025;
+  --red: #c5221f;
   --red-soft: #fef2f2;
   --red-border: #fecaca;
-  --amber: #b45309;
+  --amber: #92400e;
   --amber-soft: #fffbeb;
   --amber-border: #fde68a;
   --green: #15803d;
@@ -1693,10 +2133,10 @@ onBeforeUnmount(() => {
   --border-strong: #cdd4e0;
   --text-main: #181b20;
   --text-sub: #525965;
-  --text-muted: #7f8794;
+  --text-muted: #5c6472;
   --icon-cb-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17 4 12'/%3E%3C/svg%3E");
   --icon-cb-dash: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.6' stroke-linecap='round'%3E%3Cpath d='M5 12h14'/%3E%3C/svg%3E");
-  padding: 20px 26px 32px;
+  padding: 6px 8px 32px;
   color: var(--text-main);
   box-sizing: border-box;
 }
@@ -1737,6 +2177,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 10px 14px;
   margin-bottom: 12px;
@@ -1747,6 +2188,11 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 
+.wb-error-banner > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .wb-loading-box,
 .wb-unavailable-box {
   padding: 36px 20px;
@@ -1755,6 +2201,24 @@ onBeforeUnmount(() => {
   background: #ffffff;
   border: 1px solid var(--border);
   border-radius: 10px;
+}
+
+.wb-state-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.wb-state-msg {
+  margin: 0;
+  color: var(--text-main);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.wb-state-link {
+  text-decoration: none;
 }
 
 .wb-shell {
@@ -1795,6 +2259,19 @@ onBeforeUnmount(() => {
   height: 20px;
   border-left: 1px solid #c6cfdd;
   margin: 0 2px;
+}
+
+@media (max-width: 900px) {
+  .wb-toolbar-sep {
+    display: none;
+  }
+}
+
+.wb-queue-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .queue-segmented {
@@ -1861,6 +2338,7 @@ onBeforeUnmount(() => {
 .q-count {
   font-size: 11px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   padding: 0 6px;
   border-radius: 999px;
   line-height: 17px;
@@ -1956,12 +2434,14 @@ onBeforeUnmount(() => {
   top: calc(100% + 8px);
   right: 0;
   width: 320px;
+  max-width: calc(100vw - 32px);
   background: #ffffff;
   border: 1px solid #f59e0b;
   border-radius: 9px;
   box-shadow: 0 12px 30px rgba(15, 23, 42, 0.18);
   padding: 13px 14px;
   z-index: 90;
+  box-sizing: border-box;
 }
 
 .confirm-pop-title {
@@ -1999,11 +2479,13 @@ onBeforeUnmount(() => {
   border: 1px solid transparent;
   background: transparent;
   padding: 4px 10px;
+  min-height: 24px;
   border-radius: 4px;
   font: inherit;
   font-size: 12px;
   color: var(--text-sub);
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .seg-btn:hover {
@@ -2014,14 +2496,15 @@ onBeforeUnmount(() => {
 .seg-btn.active {
   background: #ffffff;
   color: var(--brand);
-  border-color: #cfd6e3;
   font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 .stopped-banner-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 8px 16px;
   background: #fffbeb;
@@ -2030,9 +2513,19 @@ onBeforeUnmount(() => {
   color: #78350f;
 }
 
+.stopped-banner-strip > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .wb-feed-stage {
   background: #ffffff;
   border-radius: 0 0 10px 10px;
+}
+
+.wb-feed-stage[aria-busy="true"] :deep(.comment-row) {
+  opacity: 0.68;
+  transition: opacity 150ms ease;
 }
 
 .history-grace-banner {
@@ -2056,201 +2549,11 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   font-size: 12.5px;
   color: #7c2d12;
-}
-
-.comment-row {
-  padding: 14px 18px;
-  border-bottom: 1px solid #eef0f4;
-}
-
-.comment-row:last-child {
-  border-bottom: 0;
-}
-
-.comment-row.edited-row {
-  background: #fffdfb;
-}
-
-.comment-row.selected-row {
-  background: #fdf7f4;
-}
-
-.comment-row.grayed-out {
-  background: #f5f6f8;
-  color: #6b7280;
-}
-
-.comment-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 6px;
-  flex-wrap: wrap;
-}
-
-.comment-author {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.avatar-circle {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 600;
-  font-size: 11px;
-  background: var(--brand-soft);
-  color: var(--brand);
-  border: 1px solid var(--brand-border);
-  flex-shrink: 0;
-}
-
-.avatar-circle.failed-avatar {
-  background: var(--red-soft);
-  color: #b91c1c;
-  border-color: var(--red-border);
-}
-
-.avatar-circle.gray-avatar {
-  background: #e5e7eb;
-  color: #4b5563;
-  border-color: #d1d5db;
-}
-
-.comment-name {
-  font-weight: 600;
-  color: var(--text-main);
-  font-size: 13px;
-}
-
-.comment-row.grayed-out .comment-name {
-  color: #4b5563;
-}
-
-.comment-time {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.comment-tags {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-
-.comment-body {
-  font-size: 14px;
-  color: #111318;
-  margin: 0 0 9px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.comment-row.grayed-out .comment-body {
-  color: #6b7280;
-}
-
-.fail-reason-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 10px;
-  margin-bottom: 8px;
-  border-radius: 6px;
-  background: var(--red-soft);
-  border: 1px solid var(--red-border);
-  font-size: 12px;
-  color: #991b1b;
-}
-
-.player-reply-box {
-  background: #e5e7eb;
-  border-radius: 6px;
-  padding: 7px 10px;
-  font-size: 12px;
-  color: #374151;
-  margin-bottom: 8px;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  overflow-wrap: anywhere;
-}
-
-.expand-reply-btn svg {
-  transition: transform 0.15s ease;
-}
-
-.expand-reply-btn.expanded svg {
-  transform: rotate(180deg);
-}
-
-.reply-inline-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.reply-input-wrap {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-}
-
-.reply-input {
-  width: 100%;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  padding: 6px 56px 6px 10px;
-  font: inherit;
-  font-size: 13px;
-  color: var(--text-main);
-  background: #ffffff;
-  box-sizing: border-box;
-}
-
-.reply-input:focus {
-  outline: 2px solid var(--brand);
-  outline-offset: 1px;
-  border-color: var(--brand);
-}
-
-.reply-input:disabled {
-  background: #e9ebef;
-  color: #9ca3af;
-  cursor: not-allowed;
-}
-
-.char-counter-inline {
-  position: absolute;
-  right: 9px;
-  top: 50%;
-  transform: translateY(-50%);
-  font-size: 11px;
-  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
-}
-
-.history-reply-quote {
-  margin-top: 6px;
-  padding: 6px 10px;
-  border-radius: 6px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  font-size: 12.5px;
-  color: var(--text-sub);
-  overflow-wrap: anywhere;
 }
 
 .wb-pagination {
@@ -2302,8 +2605,9 @@ onBeforeUnmount(() => {
 }
 .tag-brand {
   background: var(--brand-soft);
-  color: var(--brand);
+  color: var(--brand-soft-text);
   border-color: var(--brand-border);
+  font-variant-numeric: tabular-nums;
 }
 
 .btn {
@@ -2323,6 +2627,7 @@ onBeforeUnmount(() => {
   color: var(--text-main);
   cursor: pointer;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   box-sizing: border-box;
 }
 
@@ -2351,10 +2656,10 @@ onBeforeUnmount(() => {
 }
 
 .btn-icon-xs {
-  width: 22px;
-  height: 22px;
-  min-width: 22px;
-  min-height: 22px;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
   padding: 0;
   font-size: 13px;
   line-height: 1;
@@ -2383,6 +2688,35 @@ onBeforeUnmount(() => {
   border-color: #ef867c;
 }
 
+.btn-amber-outline {
+  background: var(--amber-soft);
+  border-color: #f5c26b;
+  color: var(--amber);
+}
+
+.btn-amber-outline:hover:not(:disabled) {
+  background: #fef3c7;
+  border-color: #eab308;
+}
+
+.btn-soft-brand {
+  background: var(--brand-soft);
+  border-color: var(--brand-border);
+  color: var(--brand-soft-text);
+}
+
+.btn-soft-brand:hover:not(:disabled) {
+  background: #fae6de;
+  border-color: #e6b8a6;
+}
+
+.btn-xs {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
 .empty-state-box {
   padding: 38px 20px;
   text-align: center;
@@ -2395,141 +2729,44 @@ onBeforeUnmount(() => {
   color: var(--text-main);
 }
 
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.46);
+.empty-state-actions {
+  margin-top: 12px;
   display: flex;
-  align-items: center;
   justify-content: center;
-  z-index: 1200;
-  padding: 16px;
-}
-
-.dialog-card {
-  width: 100%;
-  max-width: 500px;
-  background: #ffffff;
-  border: 1px solid var(--border-strong);
-  border-radius: 10px;
-  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22);
-  overflow: hidden;
-}
-
-.dialog-card.danger {
-  border: 2px solid #fca5a5;
-}
-
-.dialog-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 16px 20px 12px;
-  border-bottom: 1px solid #eef2f6;
-}
-
-.dialog-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--text-main);
-}
-
-.dialog-sub {
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.dialog-body {
-  padding: 14px 20px;
-  font-size: 13px;
-  line-height: 1.55;
-}
-
-.dialog-notice-box {
-  border-radius: 8px;
-  padding: 10px 12px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  line-height: 1.6;
-}
-
-.dialog-notice-box.amber {
-  background: var(--amber-soft);
-  border-color: var(--amber-border);
-  color: #78350f;
-}
-
-.dialog-footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
   gap: 8px;
-  padding: 12px 20px 16px;
-  border-top: 1px solid #eef2f6;
-  background: #fafbfd;
 }
 
-.wb-toast-stack {
-  position: fixed;
-  right: 24px;
-  bottom: 24px;
-  z-index: 1100;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  width: 440px;
-  max-width: calc(100vw - 32px);
-  pointer-events: none;
-}
-
-.toast-card {
-  pointer-events: auto;
-  border-radius: 9px;
-  padding: 10px 13px;
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.16);
-  font-size: 12.5px;
-}
-
-.toast-card.toast-undo {
-  background: #fffbeb;
-  border: 1px solid #f59e0b;
-  color: #78350f;
-}
-
-.toast-card.toast-receipt {
-  background: #f0fdf4;
-  border: 1px solid #86efac;
-  color: #14532d;
-}
-
-.toast-row-inner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.toast-msg {
-  line-height: 1.45;
-}
-
-.toast-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
+@media (max-width: 900px) {
+  .confirm-popover {
+    position: fixed;
+    left: 50%;
+    right: auto;
+    top: auto;
+    bottom: 20px;
+    transform: translateX(-50%);
+    width: min(360px, calc(100vw - 24px));
+    z-index: 1250;
+  }
 }
 
 @media (max-width: 699px) {
   .watch-workbench {
-    padding: 14px;
+    padding: 0 0 20px;
   }
-  .wb-toast-stack {
-    right: 16px;
-    bottom: 16px;
+  .wb-breadcrumb-bar {
+    flex-wrap: wrap;
+  }
+  .wb-title-wrap {
+    flex: 1 1 100%;
+  }
+  .wb-top-actions {
+    margin-left: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-feed-stage[aria-busy="true"] :deep(.comment-row) {
+    transition: none;
   }
 }
 </style>
