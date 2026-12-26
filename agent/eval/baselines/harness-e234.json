@@ -1,0 +1,102 @@
+{
+  "before": {
+    "E2": {
+      "MemoryRunRepository": {
+        "hits": 0,
+        "conflicts": 0,
+        "rejections": 20,
+        "reduced_scope": "CAPACITY_EXCEEDED",
+        "without_key": "CAPACITY_EXCEEDED",
+        "retained_replay": false,
+        "submissions": 200
+      },
+      "MysqlRunRepository": {
+        "hits": 0,
+        "conflicts": 0,
+        "rejections": 20,
+        "reduced_scope": "CAPACITY_EXCEEDED",
+        "without_key": "CAPACITY_EXCEEDED",
+        "retained_replay": true,
+        "submissions": 200
+      }
+    },
+    "E3": {
+      "registered": [
+        32,
+        32,
+        32,
+        32
+      ],
+      "eligible": 0,
+      "dispatches": 0
+    },
+    "E3_ties": {},
+    "E4_queue": {
+      "status": "FAILED",
+      "error": "QUEUE_FULL",
+      "accepted": 0,
+      "status_before_worker": "FAILED",
+      "resumes": 0
+    },
+    "E4_success_count": {
+      "A": 10,
+      "B": 10,
+      "C": 0,
+      "D": 0,
+      "E": 10
+    }
+  },
+  "after": {
+    "E2": {
+      "MemoryRunRepository": {
+        "hits": 20,
+        "conflicts": 20,
+        "rejections": 20,
+        "reduced_scope": "FORBIDDEN",
+        "without_key": "CAPACITY_EXCEEDED",
+        "retained_replay": true,
+        "submissions": 200
+      },
+      "MysqlRunRepository": {
+        "hits": 20,
+        "conflicts": 20,
+        "rejections": 20,
+        "reduced_scope": "FORBIDDEN",
+        "without_key": "CAPACITY_EXCEEDED",
+        "retained_replay": true,
+        "submissions": 200
+      }
+    },
+    "E3": {
+      "registered": [
+        32,
+        64,
+        96,
+        100
+      ],
+      "eligible": 68,
+      "dispatches": 68
+    },
+    "E3_ties": {
+      "31": 31,
+      "32": 32,
+      "33": 33,
+      "64": 64,
+      "65": 65
+    },
+    "E4_queue": {
+      "status": "WAITING_OPERATION",
+      "error": "null",
+      "accepted": 1,
+      "status_before_worker": "WAITING_OPERATION",
+      "resumes": 1
+    },
+    "E4_success_count": {
+      "A": 10,
+      "B": 10,
+      "C": 10,
+      "D": 0,
+      "E": 10
+    }
+  }
+}

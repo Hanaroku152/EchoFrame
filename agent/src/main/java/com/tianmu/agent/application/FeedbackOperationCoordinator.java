@@ -21,10 +21,12 @@ public final class FeedbackOperationCoordinator implements com.tianmu.agent.runt
     @org.springframework.beans.factory.annotation.Autowired(required=false) private com.tianmu.agent.runtime.store.ReportStore reportStore;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private FeedbackPreparationService preparation;
     private final ThreadPoolExecutor workers;
-    private final Set<String> submitted=ConcurrentHashMap.newKeySet();private final Map<UUID,Long> progress=new ConcurrentHashMap<>();
-    public FeedbackOperationCoordinator(FeedbackAnalysisService service,RunService runs,com.tianmu.agent.harness.RuntimeHarness harness,TaskAssembler assembler) { this(service, runs, harness, assembler, com.tianmu.agent.feedback.FeedbackRuntimeProperties.defaults()); }
-    @org.springframework.beans.factory.annotation.Autowired
-    public FeedbackOperationCoordinator(FeedbackAnalysisService service,RunService runs,com.tianmu.agent.harness.RuntimeHarness harness,TaskAssembler assembler, com.tianmu.agent.feedback.FeedbackRuntimeProperties governance) { this.governance=governance;
+    private final Set<String> submitted=ConcurrentHashMap.newKeySet();
+    private final FeedbackJobCompletionListener jobs;
+    public FeedbackOperationCoordinator(FeedbackAnalysisService service,RunService runs,com.tianmu.agent.harness.RuntimeHarness harness,TaskAssembler assembler,
+                                        com.tianmu.agent.feedback.FeedbackRuntimeProperties governance, FeedbackJobCompletionListener jobs) {
+        this.governance=governance;
+        this.jobs=jobs;
         this.service=service;this.runs=runs;this.harness=harness;this.assembler=assembler;
         workers=new ThreadPoolExecutor(Math.max(2,service.parallelism()),Math.max(2,service.parallelism()),governance.workerKeepAliveSeconds(),TimeUnit.SECONDS,new ArrayBlockingQueue<>(Math.max(2,service.parallelism()*2)),r->{var t=new Thread(r,"feedback-worker");t.setDaemon(true);return t;},new ThreadPoolExecutor.AbortPolicy());
     }
@@ -55,7 +57,7 @@ public final class FeedbackOperationCoordinator implements com.tianmu.agent.runt
                     }
                     if(job.phase()==Phase.FAILED){fail(run,job,job.errorCode()==null?"ANALYSIS_FAILED":job.errorCode());continue;}
                     if(job.phase()==Phase.CANCELLED){run.cancel();continue;}
-                    Long old=progress.put(run.id,job.version());if(old==null || old!=job.version())run.emit("PROGRESS",Map.of("stage",job.phase()==Phase.WAITING_AUTH?"analysis_waiting_auth":"feedback_analysis","phase",job.phase().name(),"completed_work",job.completedWork(),"model_calls",job.modelCalls(),"charged_tokens",job.chargedTokens()));
+                    if (!jobs.reportProgress(run, job)) continue;
                     for(int slot=0;slot<service.dispatchSlots(job);slot++){
                     String workKey=job.id()+":WORK:"+slot;
                     if(MemoryFeedbackJobStore.active(job.phase()) && submitted.add(workKey)){
@@ -98,7 +100,6 @@ public final class FeedbackOperationCoordinator implements com.tianmu.agent.runt
             if(reportJson.eligibleCount()==0){
                 var material=preparation.materials(job.id(),run.owner,run.callControl());
                 runs.resumeOperation(run,op,FeedbackChatSummary.emptyReceipt("generate_feedback_report",evidence.id(),material.rawCounts()));
-                progress.remove(run.id);
                 return;
             }
             if(reportJson.eligibleCount()>=10 && reportJson.topics().isEmpty()){
@@ -124,7 +125,7 @@ public final class FeedbackOperationCoordinator implements com.tianmu.agent.runt
                         "demo-scripted-feedback".equals(asset.model()));
             }
         }else result=new ToolResult("analyze_feedback",Map.of("status","READY","evidence_id",evidence.id(),"summary",service.read(asset,"summary",0,1)),evidence.id());
-        runs.resumeOperation(run,op,result);progress.remove(run.id);
+        runs.resumeOperation(run,op,result);
     }
     private void logNoTopics(RunState run,FeedbackJobStore.Job job,FeedbackReportJson report){
         org.slf4j.LoggerFactory.getLogger(getClass()).warn(
@@ -133,7 +134,6 @@ public final class FeedbackOperationCoordinator implements com.tianmu.agent.runt
     }
 
     private void fail(RunState run,FeedbackJobStore.Job job,String code){
-        progress.remove(run.id);
         org.slf4j.LoggerFactory.getLogger(getClass()).warn("feedback_report_stopped run={} job={} reason={}",run.id,job.id(),code);
         if(run.task().specification().reading().reportRequired()){
             String message=Set.of("REPORT_NO_TOPICS","INVALID_ANALYSIS").contains(code)?FeedbackChatSummary.NO_TOPICS

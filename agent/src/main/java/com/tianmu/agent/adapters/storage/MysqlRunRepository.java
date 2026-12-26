@@ -149,11 +149,13 @@ public final class MysqlRunRepository implements RunRepository, ReportStore, Con
     }
     private Created duplicate(String key, AccessScope owner, String fingerprint) {
         if (key == null) return null;
-        var rows = db.queryForList("SELECT * FROM agent_run WHERE tenant_id=? AND owner_user_id=? AND idempotency_key=?", owner.tenantId(), owner.userId(), key);
+        var rows = db.queryForList("SELECT run_id,request_fingerprint FROM agent_run WHERE tenant_id=? AND owner_user_id=? AND idempotency_key=?", owner.tenantId(), owner.userId(), key);
         if (rows.isEmpty()) return null;
         var stored = rows.get(0);
+        var authorized = row(UUID.fromString(stored.get("run_id").toString()),owner,false);
+        session(UUID.fromString(authorized.get("session_id").toString()),owner,false);
         if (!fingerprint.equals(stored.get("request_fingerprint"))) throw new AgentException("IDEMPOTENCY_CONFLICT", "Idempotency-Key has different content");
-        return new Created(materialize(row(UUID.fromString(stored.get("run_id").toString()), owner, false), true), false);
+        return new Created(materialize(authorized,true), false);
     }
     @Override public Created create(String message, AccessScope owner, UUID requestedSession, String key, UUID reply, RequestContext context) {return create(message,owner,requestedSession,key,reply,context,null);}
     @Override public Optional<String> reportClarificationTitle(UUID id,UUID sessionId,AccessScope caller,String reply) {
@@ -177,13 +179,14 @@ public final class MysqlRunRepository implements RunRepository, ReportStore, Con
                     .map(com.tianmu.agent.application.ResourceSelection.Choice::videoId);
         });
     }
-    @Override public Created create(String message, AccessScope owner, UUID requestedSession, String key, UUID reply, RequestContext context, com.tianmu.agent.model.RuntimeModelCatalog.Choice model) {
+    @Override public Created create(String message, AccessScope owner, UUID requestedSession, String key, UUID reply, RequestContext context, com.tianmu.agent.model.RuntimeModelCatalog.Choice model, boolean allowNew) {
         String fingerprint = hash((model==null?"":model.id()+"|")+encode(context == null
                 ? List.of(message, Objects.toString(requestedSession, ""), Objects.toString(reply, ""))
                 : List.of(message, Objects.toString(requestedSession, ""), Objects.toString(reply, ""), context)));
         try {
             return write(() -> {
                 Created duplicate = duplicate(key, owner, fingerprint); if (duplicate != null) return duplicate;
+                if (!allowNew) throw new AgentException("CAPACITY_EXCEEDED","Run capacity reached");
                 Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS), expiry = now.plus(Duration.ofDays(governance.runRetentionDays()));
                 UUID id = UUID.randomUUID(), sid = requestedSession == null ? UUID.randomUUID() : requestedSession;
                 if (requestedSession == null) {
@@ -512,8 +515,40 @@ public final class MysqlRunRepository implements RunRepository, ReportStore, Con
     @Override public List<RunState> recoverQueued() {
         return read(() -> db.queryForList("SELECT r.* FROM agent_run r JOIN agent_session s ON s.tenant_id=r.tenant_id AND s.session_id=r.session_id WHERE r.status='QUEUED' AND r.lease_owner=? AND r.data_expires_at>UTC_TIMESTAMP(6) AND s.status='OPEN' AND s.expires_at>UTC_TIMESTAMP(6) ORDER BY r.created_at LIMIT "+governance.recoveryBatch()+"", instance).stream().map(row -> materialize(row, false)).toList());
     }
-    @Override public List<RunState> recoverWaiting(){
-        return read(()->db.queryForList("SELECT r.* FROM agent_run r JOIN agent_session s ON s.tenant_id=r.tenant_id AND s.session_id=r.session_id WHERE r.status='WAITING_OPERATION' AND r.lease_owner=? AND r.data_expires_at>UTC_TIMESTAMP(6) AND s.status='OPEN' AND s.expires_at>UTC_TIMESTAMP(6) AND s.current_run_id=r.run_id ORDER BY r.created_at LIMIT "+governance.recoveryBatch()+"",instance).stream().map(row->materialize(row,true)).toList());
+    private record WaitingCursor(Timestamp createdAt, String tenantId, String runId) {}
+    // Only the maintenance scheduler advances this scan. A new writer starts from the beginning.
+    private volatile WaitingCursor waitingCursor;
+
+    // A waiting run can occupy its slot for hours. Advance even past rows already tracked locally.
+    @Override public List<RunState> recoverWaiting() {
+        var cursor = waitingCursor;
+        String after = cursor==null ? "" : " AND (r.created_at,r.tenant_id,r.run_id) > (?,?,?)";
+        Object[] params = cursor==null ? new Object[]{instance}
+                : new Object[]{instance,cursor.createdAt(),cursor.tenantId(),cursor.runId()};
+        var page = read(() -> db.queryForList("""
+                SELECT r.* FROM agent_run r JOIN agent_session s
+                    ON s.tenant_id=r.tenant_id AND s.session_id=r.session_id
+                WHERE r.status='WAITING_OPERATION' AND r.lease_owner=? AND r.data_expires_at>UTC_TIMESTAMP(6)
+                    AND s.status='OPEN' AND s.expires_at>UTC_TIMESTAMP(6) AND s.current_run_id=r.run_id
+                """ + after + " ORDER BY r.created_at,r.tenant_id,r.run_id LIMIT " + governance.recoveryBatch(),params));
+        var recovered = new ArrayList<RunState>(page.size());
+        for (var record : page) {
+            try {
+                var run = materialize(record,true);
+                if (run.continuation()==null) throw new AgentException("STORAGE_CORRUPT","Missing waiting continuation");
+                recovered.add(run);
+            } catch (RuntimeException failure) {
+                // Preserve the row for repair and recheck it on the next sweep.
+                org.slf4j.LoggerFactory.getLogger(getClass()).warn("waiting_restore_failed run_id={} code={}",
+                        record.get("run_id"),failure instanceof AgentException a ? a.code() : failure.getClass().getSimpleName());
+            }
+        }
+        if (page.size()<governance.recoveryBatch()) waitingCursor=null;
+        else {
+            var last=page.get(page.size()-1);
+            waitingCursor=new WaitingCursor(stamp(instant(last,"created_at")),last.get("tenant_id").toString(),last.get("run_id").toString());
+        }
+        return recovered;
     }
     @Scheduled(scheduler="maintenanceScheduler", fixedDelayString="${agent.storage.runtime.outbox-poll-millis:1000}")
     public void deliverOutbox() {
