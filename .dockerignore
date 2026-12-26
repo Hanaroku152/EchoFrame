@@ -5,6 +5,10 @@
 !agent/src/**
 !agent/eval/
 !agent/eval/**
+!contracts/
+!contracts/video-content/
+!contracts/video-content/grant-v1.json
+!contracts/video-content/pcm-16k-1000ms.wav
 !deploy/
 !deploy/Dockerfile
 !deploy/HealthProbe.java

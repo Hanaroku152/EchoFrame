@@ -137,7 +137,9 @@ def enable_kafka(env_path):
 
 def source_hash():
     files = [ROOT / 'agent' / 'pom.xml', ROOT / '.dockerignore']
-    files += list((ROOT / 'agent' / 'src').rglob('*'))
+    for folder in ('agent/src', 'agent/eval'):
+        files += list((ROOT / folder).rglob('*'))
+    files += [ROOT / 'contracts' / 'video-content' / name for name in ('grant-v1.json', 'pcm-16k-1000ms.wav')]
     files += [DEPLOY / n for n in ('Dockerfile', 'entrypoint.sh', 'HealthProbe.java')]
     digest = hashlib.sha256()
     for path in sorted(p for p in files if p.is_file()):

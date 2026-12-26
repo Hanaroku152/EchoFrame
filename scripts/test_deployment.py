@@ -20,11 +20,32 @@ class DeploymentContract(unittest.TestCase):
         self.assertIn('COPY agent/eval ./eval', dockerfile)
         self.assertIn('!agent/eval/**', ignore)
 
+    def test_image_builds_include_shared_contracts_and_business_test_schema(self):
+        for name, rules, destination in [
+            ('Dockerfile', '.dockerignore', '/contracts/video-content/'),
+            ('Dockerfile.business', 'deploy/Dockerfile.business.dockerignore', './contracts/video-content/'),
+        ]:
+            build = (ROOT / 'deploy' / name).read_text(encoding='utf-8').split('RUN --mount', 1)[0]
+            allowed = (ROOT / rules).read_text(encoding='utf-8').splitlines()
+            self.assertIn('WORKDIR /build', build)
+            self.assertIn('COPY contracts/video-content/ ' + destination, build)
+            self.assertIn('!contracts/video-content/grant-v1.json', allowed)
+            if name == 'Dockerfile':
+                self.assertIn('!contracts/video-content/pcm-16k-1000ms.wav', allowed)
+            else:
+                self.assertIn('COPY deploy/site/business-schema.sql ./deploy/site/', build)
+                self.assertIn('COPY deploy/site/migrations/ ./deploy/site/migrations/', build)
+                self.assertIn('!deploy/site/business-schema.sql', allowed)
+                self.assertIn('!deploy/site/migrations/*.sql', allowed)
+                self.assertIn('!deploy/site/README.md', allowed)
+                self.assertIn('COPY deploy/site/README.md ./deploy/site/', build)
+
     def test_release_builds_bound_both_maven_and_forked_test_jvm(self):
         for name in ['Dockerfile', 'Dockerfile.business']:
             source = (ROOT / 'deploy' / name).read_text(encoding='utf-8')
             self.assertIn('ENV MAVEN_OPTS="-Xmx256m', source)
-            self.assertIn('ARG TEST_JVM_OPTIONS="-Xmx256m', source)
+            heap = 512 if name == 'Dockerfile' else 256
+            self.assertIn(f'ARG TEST_JVM_OPTIONS="-Xmx{heap}m', source)
             self.assertIn('"-DargLine=${TEST_JVM_OPTIONS}"', source)
 
     def setUp(self):
