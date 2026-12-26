@@ -1,0 +1,56 @@
+{
+  "schemaVersion": "1",
+  "semanticsVersion": "agent-execution-v1",
+  "contentHash": "90921a54873983a95bb5fbaeb1a90828e7cbfbce89e50e6878e79d25e3b8182f",
+  "acceptedAt": "2026-01-05T00:00:00Z",
+  "initialDeadline": "2026-01-05T00:00:30Z",
+  "effectiveDeadline": "2026-01-05T00:00:30Z",
+  "windowReason": "STANDARD",
+  "foreground": {
+    "maxCalls": 16,
+    "tokenLimit": 64000,
+    "tokenReservation": 8192,
+    "configuredTurns": 6,
+    "effectiveTurns": 6,
+    "consecutiveFailures": 3,
+    "finalizeEnabled": true,
+    "turnRuleVersion": "analysis-turns-v1"
+  },
+  "timeouts": {
+    "modelMillis": 5000,
+    "toolMillis": 5000,
+    "finalizeMillis": 3000,
+    "videoToolMillis": 120000,
+    "faqMillis": 300,
+    "understandingMillis": 8000,
+    "emotionMillis": 8000,
+    "intentMillis": 8000,
+    "deterministicRouting": false,
+    "emotionEnabled": true
+  },
+  "context": {
+    "maxInputBytes": 98304,
+    "maxHistoryBytes": 16384,
+    "recentMessages": 4,
+    "recentBytes": 8192,
+    "envelopeVersion": "1.0",
+    "projectionVersion": "chat_native_v7",
+    "slotPolicyVersion": "slots-v1"
+  },
+  "business": {
+    "reportWindowMillis": 3600000,
+    "conditionsVersion": "conditions-v1",
+    "completionVersion": "completion-v1",
+    "resources": {
+      "a": "first",
+      "z": "last"
+    }
+  },
+  "model": {
+    "id": "host-default",
+    "name": "host-default",
+    "revision": "host-v1",
+    "adapterVersion": "chat-native-v1",
+    "preparationRevision": "preparation-v1"
+  }
+}

@@ -25,6 +25,13 @@ class PolicySnapshotContractTest {
     RunState fresh(RunBackend backend) {
         Instant now=Instant.now();return new RunState(UUID.randomUUID(),UUID.randomUUID(),1,new AccessScope("policy","alice",Set.of(1001L)),"test","test",now,now.plusSeconds(30),backend,new com.tianmu.agent.runtime.events.InMemoryRunEventStore(),new InMemoryEvidenceStore(),false);
     }
+    @Test void preE7PolicyStillVerifiesAndSignsIdentically() throws Exception {
+        var snapshot=json.readValue(getClass().getResource("/compat/e7-policy-v1.json"),ExecutionPolicySnapshot.class);
+        snapshot.verify();
+        assertEquals(snapshot,snapshot.signed());
+        var reordered=snapshot.finalized(snapshot.initialDeadline(),"STANDARD",6,Map.of("z","last","a","first"));
+        assertEquals(snapshot,reordered);
+    }
     @Test void writerOffAndLegacyJsonNeverAcquireASnapshot() throws Exception {
         var run=fresh(RunBackend.MEMORY);assertNull(factory(false).capture(run.createdAt,null));
         var saved=json.readValue(json.writeValueAsBytes(run.snapshot()),Snapshot.class);run.restore(saved);
