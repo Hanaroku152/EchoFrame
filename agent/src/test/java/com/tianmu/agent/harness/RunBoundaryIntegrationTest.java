@@ -58,8 +58,14 @@ class RunBoundaryIntegrationTest {
 
     @AfterEach void close(){
         if(streams!=null)streams.close();
-        if(repository!=null)repository.close();
-        if(source!=null)source.close();
+        try {
+            // The shared outbox is drained in small batches, including by unrelated memory tests.
+            if (db!=null) db.update("DELETE FROM agent_outbox WHERE tenant_id=? AND destination='MEMORY_REFRESH' AND status='PENDING'",
+                    owner.tenantId());
+        } finally {
+            if (repository!=null) repository.close();
+            if (source!=null) source.close();
+        }
     }
 
     private RunState create(){return repository.create("fixture",owner,null,null,null).run();}
