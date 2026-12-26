@@ -23,16 +23,14 @@ class CreatorWorkspaceTest {
         var source=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1","sa","");
         db=new JdbcTemplate(source);
         String schema=Files.readString(Path.of("deploy/site/business-schema.sql"));
-        for(String table:List.of("user","user_stats","video","video_stats","comment","bullet","user_video_history")) {
+        for(String table:List.of("user","user_stats","video","video_stats","comment","bullet","user_video_history",
+                "feedback_reaction","deleted_bullet")) {
             String marker="CREATE TABLE IF NOT EXISTS `"+table+"`";
             int start=schema.indexOf(marker);
             if(start<0) start=schema.indexOf("CREATE TABLE IF NOT EXISTS "+table+" (");
-            db.execute(schema.substring(start,schema.indexOf(") ENGINE",start))+")");
+            assertTrue(start >= 0, "Missing table in business-schema.sql: " + table);
+            db.execute(schema.substring(start,schema.indexOf(") ENGINE",start)).replace(" CHARACTER SET ascii COLLATE ascii_bin","")+")");
         }
-        String reactions=Files.readString(Path.of("deploy/site/migrations/20261108_feedback_reactions.sql"));
-        db.execute(reactions.substring(reactions.indexOf("CREATE TABLE"),reactions.indexOf(") ENGINE"))+")");
-        String tombstones=Files.readString(Path.of("deploy/site/migrations/20261112_creator_moderation.sql"));
-        db.execute(tombstones.substring(0,tombstones.indexOf(") ENGINE")).replace(" CHARACTER SET ascii COLLATE ascii_bin","")+")");
         redis=mock(StringRedisTemplate.class);
         var manager=new DataSourceTransactionManager(source);
         var creatorProxy=new ProxyFactory(new CreatorWorkspace(db,redis,new CommentWatchInbox(db,false))); creatorProxy.setProxyTargetClass(true);
@@ -81,6 +79,18 @@ class CreatorWorkspaceTest {
         assertEquals(0,db.queryForObject("SELECT comment_count FROM video_stats WHERE video_id=11",Integer.class));
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM feedback_reaction",Integer.class));
         verify(redis).delete("videoDetails:11");
+    }
+    @Test void freshSchemaKeepsCommentAndDanmakuReactionsSeparateDuringDeletion() {
+        comments();
+        db.update("INSERT INTO bullet(bullet_id,video_id,user_id,content) VALUES(102,11,2,'message')");
+        var reactions = new FeedbackReactions(db);
+        assertEquals(1, reactions.set("COMMENT",102,1,true).likes());
+        assertTrue(reactions.set("DANMAKU",102,1,true).liked());
+        creator.deleteFeedback(1,"COMMENT",101,null);
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM feedback_reaction WHERE source='COMMENT'",Integer.class));
+        assertEquals(1,reactions.get("DANMAKU",102,1).likes());
+        creator.deleteFeedback(1,"DANMAKU",102,null);
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM feedback_reaction",Integer.class));
     }
     @Test void failedCounterUpdateRollsBackThreadDeletion() {
         comments(); db.update("DELETE FROM video_stats WHERE video_id=11");

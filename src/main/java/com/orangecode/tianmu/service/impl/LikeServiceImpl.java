@@ -62,7 +62,7 @@ public class LikeServiceImpl extends ServiceImpl<LikeMapper, Like>
         crawlerLikeDetect(userId, videoActionRequest.getVideoId());
 
          //校验判断视频是否存在
-        videoLookup.requireExists(videoActionRequest.getVideoId());
+        videoLookup.lockPublished(videoActionRequest.getVideoId());
 
 
         // 校验判断用户是否存在

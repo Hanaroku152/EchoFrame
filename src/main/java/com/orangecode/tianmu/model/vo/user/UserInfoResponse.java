@@ -9,8 +9,6 @@ public class UserInfoResponse implements Serializable {
 
     private Long userId;
 
-    private String phone;
-
     private String nickname;
 
     private String avatar;
@@ -18,8 +16,6 @@ public class UserInfoResponse implements Serializable {
     private Integer gender;
 
     private String description;
-
-    private Integer coinCount;
 
     private Integer followers;
 

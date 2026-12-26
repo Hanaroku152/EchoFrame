@@ -25,4 +25,12 @@ public interface CommentService extends IService<Comment> {
 
 
     List<CommentVideoResponse> getCommentVideoList(Long videoId);
+
+    record CommentPage(List<CommentVideoResponse> items, long total, int page) {}
+
+    CommentPage getCommentVideoPage(Long videoId, int page);
+    CommentPage preview(Long videoId, int page);
+    record ReplyPage(List<CommentResponse> items, boolean hasMore) {}
+    ReplyPage replies(Long videoId, long root, long before, Long beforeTime);
+    int deleteCommentCount(CancelVideoActionRequest input);
 }

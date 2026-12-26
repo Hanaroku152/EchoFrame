@@ -6,6 +6,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import java.util.List;
+import java.util.Map;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
@@ -127,10 +130,14 @@ public class CommentWatchInbox {
     }
 
     public void commentDeleted(long video, long comment) {
-        if (!enabled) return;
-        db.update("""
+        commentsDeleted(video, List.of(comment));
+    }
+
+    public void commentsDeleted(long video, List<Long> comments) {
+        if (!enabled || comments.isEmpty()) return;
+        new NamedParameterJdbcTemplate(db).update("""
             UPDATE comment_watch_item SET state='INVALID'
-            WHERE video_id=? AND comment_id=? AND state IN ('PENDING','REVIEW','APPROVED','FAILED')
-            """, video, comment);
+            WHERE video_id=:video AND comment_id IN (:ids) AND state IN ('PENDING','REVIEW','APPROVED','FAILED')
+            """, Map.of("video", video, "ids", comments));
     }
 }

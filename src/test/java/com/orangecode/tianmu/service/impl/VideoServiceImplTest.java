@@ -56,12 +56,14 @@ class VideoServiceImplTest {
         when(catQuery.exists()).thenReturn(true);
         when(videoStatsService.save(any(VideoStats.class))).thenReturn(true);
         when(userStatsService.lambdaUpdate()).thenReturn(statsUpdate);
-        doReturn(statsUpdate).when(statsUpdate).setSql(anyString());
+        doReturn(statsUpdate).when(statsUpdate).setSql(anyString(), any(Object[].class));
         doReturn(statsUpdate).when(statsUpdate).eq(any(), any());
         when(statsUpdate.update()).thenReturn(true);
 
         ReflectionTestUtils.setField(service, "currentUser", currentUser);
         ReflectionTestUtils.setField(service, "uploads", uploads);
+        ReflectionTestUtils.setField(service, "json", new com.fasterxml.jackson.databind.ObjectMapper());
+        ReflectionTestUtils.setField(service, "videoMapper", mock(com.orangecode.tianmu.mapper.VideoMapper.class));
         ReflectionTestUtils.setField(service, "minioUtil", minioUtil);
         ReflectionTestUtils.setField(service, "fileService", fileService);
         ReflectionTestUtils.setField(service, "userService", userService);
@@ -82,7 +84,7 @@ class VideoServiceImplTest {
         req.setType(1);
         req.setDuration(12.5);
         req.setCategoryId(1);
-        req.setTags("测试");
+        req.setTags("[\"测试\"]");
         req.setFileUrl("/video/test.mp4");
         req.setFile(new MockMultipartFile("file", "cover.jpg", "image/jpeg", new byte[]{1, 2, 3}));
 

@@ -43,8 +43,9 @@ public class VideoController {
     private CommentService commentService;
 
     @PostMapping("/submit")
-    public BaseResponse<Boolean> submit(@RequestParam String fileUrl, @RequestParam Long userId, @RequestParam MultipartFile file, @RequestParam String title, @RequestParam Integer type, @RequestParam Double duration, @RequestParam Integer categoryId, @RequestParam String tags, @RequestParam String description) throws Exception {
-        VideoSubmitRequest videoSubmitRequest = new VideoSubmitRequest(fileUrl, userId, file, title, type, duration, categoryId, tags, description);
+    public BaseResponse<Boolean> submit(@RequestParam String fileUrl, @RequestParam Long userId, @RequestParam MultipartFile file, @RequestParam String title, @RequestParam Integer type, @RequestParam Double duration, @RequestParam Integer categoryId, @RequestParam String tags, @RequestParam String description,
+                                        @RequestParam(required = false) java.util.UUID submissionId) throws Exception {
+        VideoSubmitRequest videoSubmitRequest = new VideoSubmitRequest(fileUrl, userId, file, title, type, duration, categoryId, tags, description, submissionId);
         return ResultUtils.success(videoService.submit(videoSubmitRequest));
     }
 
@@ -54,6 +55,11 @@ public class VideoController {
         return ResultUtils.success(videoService.getVideoList(current, pageSize));
     }
 
+
+    @GetMapping("/interactions")
+    public BaseResponse<TripleActionResponse> interactions(@RequestParam long videoId) {
+        return ResultUtils.success(videoService.interactions(videoId));
+    }
 
     @PostMapping("/detail")
     public BaseResponse<VideoResponse> videoDetail(@RequestBody VideoActionRequest videoActionRequest) {
@@ -100,15 +106,37 @@ public class VideoController {
         return ResultUtils.success(commentService.createCommentVideo(createCommentRequest));
     }
 
+    @PostMapping(value = "/delete/comment", params = "count=true")
+    public BaseResponse<Integer> deleteCommentCount(@RequestBody CancelVideoActionRequest input) {
+        return ResultUtils.success(commentService.deleteCommentCount(input));
+    }
+
     @PostMapping("/delete/comment")
     public BaseResponse<Boolean> deleteCommentVideo(@RequestBody CancelVideoActionRequest cancelVideoActionRequest) {
         return ResultUtils.success(commentService.deleteCommentVideo(cancelVideoActionRequest));
     }
 
 
-    @GetMapping("/comment/list")
+    @GetMapping(value = "/comment/list", params = "!page")
     public BaseResponse<List<CommentVideoResponse>> getCommentVideoList(@NotNull(message = "视频ID不能为空") @RequestParam Long videoId) {
         return ResultUtils.success(commentService.getCommentVideoList(videoId));
+    }
+
+    @GetMapping(value = "/comment/list", params = {"page", "preview=true"})
+    public BaseResponse<CommentService.CommentPage> preview(@RequestParam Long videoId, @RequestParam int page) {
+        return ResultUtils.success(commentService.preview(videoId, page));
+    }
+
+    @GetMapping("/comment/replies")
+    public BaseResponse<CommentService.ReplyPage> replies(@RequestParam Long videoId, @RequestParam long root, @RequestParam long before,
+                                                          @RequestParam(required = false) Long beforeTime) {
+        return ResultUtils.success(commentService.replies(videoId, root, before, beforeTime));
+    }
+
+    @GetMapping(value = "/comment/list", params = "page")
+    public BaseResponse<CommentService.CommentPage> getCommentVideoPage(
+            @NotNull(message = "视频ID不能为空") @RequestParam Long videoId, @RequestParam int page) {
+        return ResultUtils.success(commentService.getCommentVideoPage(videoId, page));
     }
 
 

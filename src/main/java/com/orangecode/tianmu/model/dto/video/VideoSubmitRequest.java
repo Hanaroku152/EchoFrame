@@ -67,4 +67,6 @@ public class VideoSubmitRequest implements Serializable {
      */
     private String description;
 
+    private java.util.UUID submissionId;
+
 }

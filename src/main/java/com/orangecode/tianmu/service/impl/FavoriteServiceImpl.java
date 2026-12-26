@@ -69,7 +69,7 @@ public class FavoriteServiceImpl extends ServiceImpl<FavoriteMapper, Favorite> i
         crawlerFavoriteDetect(userId, videoActionRequest.getVideoId());
 
         // 校验判断视频是否存在
-        videoLookup.requireExists(videoActionRequest.getVideoId());
+        videoLookup.lockPublished(videoActionRequest.getVideoId());
 
         // 校验判断用户是否存在
         ThrowUtils.throwIf(!userService.lambdaQuery().eq(User::getUserId, userId).exists(), ErrorCode.USER_NOT_EXISTS);

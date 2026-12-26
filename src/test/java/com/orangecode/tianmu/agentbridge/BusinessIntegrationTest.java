@@ -194,6 +194,18 @@ class BusinessIntegrationTest {
         assertTrue(result.samples().size()<=48); assertTrue(result.samples().stream().allMatch(s->!s.text().contains("13812345678")));
         assertEquals(403,assertThrows(BridgeException.class,()->service.query(principal(),1002,start,end)).status());
     }
+    @Test void logoutCannotDeleteAReplacementSession() {
+        var sessions = new com.orangecode.tianmu.application.SessionAuthentication(redis);
+        assertEquals(881L, sessions.authenticate(alice));
+        String replacement = JwtUtil.generate("881");
+        redis.opsForValue().set("881", replacement, Duration.ofMinutes(5));
+        assertFalse(sessions.logout(881L, alice));
+        assertEquals(replacement, redis.opsForValue().get("881"));
+        assertTrue(sessions.logout(881L, "Bearer " + replacement));
+        assertNull(redis.opsForValue().get("881"));
+        assertTrue(sessions.logout(882L, bob));
+    }
+
     @Test void realJwtAndRedisSessionAreBothRequired() {
         assertEquals("881", principal().userId());
         assertEquals("UNAUTHORIZED", assertThrows(BridgeException.class, () -> auth.authenticate("invalid")).code());

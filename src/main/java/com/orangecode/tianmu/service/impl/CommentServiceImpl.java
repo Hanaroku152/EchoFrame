@@ -2,8 +2,9 @@ package com.orangecode.tianmu.service.impl;
 
 
 import java.util.*;
-import java.util.function.Function;
-import java.util.stream.Collectors;
+import cn.hutool.core.collection.ListUtil;
+import com.orangecode.tianmu.application.CommentThreads;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -37,6 +38,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @SuppressWarnings({"all"})
 public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> implements CommentService {
+    @Resource private JdbcTemplate db;
     @Resource private com.orangecode.tianmu.application.CreatorWorkspace workspace;
     @Resource private com.orangecode.tianmu.application.CurrentUser currentUser;
     @Resource private com.orangecode.tianmu.application.VideoLookup videoLookup;
@@ -125,6 +127,8 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
                     .eq("video_id",createCommentRequest.getVideoId()).last("FOR UPDATE"));
             ThrowUtils.throwIf(parentComment==null,ErrorCode.PARENT_COMMENT_NOT_EXISTS);
             comment.setParentCommentId(createCommentRequest.getParentCommentId());
+            Long root = parentComment.getRootCommentId();
+            comment.setRootCommentId(root == null || root == 0 ? parentComment.getCommentId() : root);
             User parentUser = userService.lambdaQuery().eq(User::getUserId, parentComment.getUserId()).one();
             if (parentUser != null) {
                 commentResponse.setToUserId(parentUser.getUserId());
@@ -158,12 +162,16 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
 
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public Boolean deleteCommentVideo(CancelVideoActionRequest input) {
+        deleteCommentCount(input);
+        return true;
+    }
+
+    @Override
+    public int deleteCommentCount(CancelVideoActionRequest input) {
         if(input==null || input.getId()==null || input.getVideoId()==null) throw new com.orangecode.tianmu.exception.BusinessException(ErrorCode.PARAMS_ERROR);
         long actor = currentUser.requireUserId();
-        workspace.deleteFeedback(actor,"COMMENT",input.getId(),input.getVideoId());
-        return true;
+        return workspace.deleteFeedback(actor,"COMMENT",input.getId(),input.getVideoId());
     }
 
 
@@ -171,114 +179,151 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
     @Override
     public List<CommentVideoResponse> getCommentVideoList(Long videoId) {
         videoLookup.requirePublished(videoId);
-        // 1. 获取评论列表并按创建时间升序排序
-        QueryWrapper<Comment> queryWrapper = new QueryWrapper<>();
-        queryWrapper.eq("video_id", videoId);
-        queryWrapper.orderByAsc("create_time");
+        return buildTree(list(new QueryWrapper<Comment>().eq("video_id", videoId)));
+    }
 
-        List<Comment> comments = this.list(queryWrapper);
+    @Override
+    @Transactional(readOnly = true)
+    public CommentPage getCommentVideoPage(Long videoId, int page) {
+        return page(videoId, page, false);
+    }
 
-        if (comments.isEmpty()) {
-            return new ArrayList<>();
+    @Override
+    @Transactional(readOnly = true)
+    public CommentPage preview(Long videoId, int page) {
+        return page(videoId, page, true);
+    }
+
+    private CommentPage page(Long videoId, int page, boolean preview) {
+        ThrowUtils.throwIf(page < 1, ErrorCode.PARAMS_ERROR);
+        videoLookup.requirePublished(videoId);
+        var roots = new QueryWrapper<Comment>().eq("video_id", videoId)
+                .and(q -> q.eq("parent_comment_id", 0).or().isNull("parent_comment_id"));
+        long total = count(roots);
+        if (total == 0) return new CommentPage(List.of(), 0, 1);
+        int size = 20;
+        int current = (int) Math.min(page, 1 + (total - 1) / size);
+        var rootIds = list(roots.select("comment_id").orderByDesc("create_time", "comment_id")
+                .last("LIMIT " + size + " OFFSET " + (current - 1L) * size))
+                .stream().map(Comment::getCommentId).toList();
+        var ids = preview ? rootIds : CommentThreads.ids(db, videoId, rootIds, false);
+        var comments = new ArrayList<Comment>(ids.size());
+        for (var batch : ListUtil.partition(ids, CommentThreads.BATCH_SIZE)) {
+            comments.addAll(list(new QueryWrapper<Comment>().eq("video_id", videoId).in("comment_id", batch)));
         }
-
-        // 2. 收集用户ID并批量查询
-        Set<Long> userIds = comments.stream().map(Comment::getUserId).collect(Collectors.toSet());
-        Map<Long, User> userMap = userService.listByIds(userIds).stream().collect(Collectors.toMap(User::getUserId, Function.identity()));
-
-        // 3. 构建评论映射表（commentId -> 评论对象）
-        Map<Long, CommentVideoResponse> videoResponseMap = new HashMap<>(); // 顶级评论
-        Map<Long, CommentResponse> commentResponseMap = new HashMap<>();   // 子评论
-        List<CommentVideoResponse> rootComments = new ArrayList<>();       // 最终返回的顶级评论列表
-
-        // 第一遍遍历：初始化所有评论对象
-        for (Comment comment : comments) {
-            Long parentId = comment.getParentCommentId();
-            User author = userMap.get(comment.getUserId());
-            if (isRootParent(parentId)) {
-                // 顶级评论 -> TMCommentVideoResponse
-                CommentVideoResponse response = new CommentVideoResponse();
-                BeanUtil.copyProperties(comment, response);
-                if (author != null) {
-                    response.setNickname(author.getNickname());
-                    response.setAvatar(author.getAvatar());
-                }
-                response.setChildren(new ArrayList<>());
-                videoResponseMap.put(comment.getCommentId(), response);
-                rootComments.add(response);
-            } else {
-                // 子评论 -> TMCommentResponse
-                CommentResponse response = new CommentResponse();
-                BeanUtil.copyProperties(comment, response);
-                if (author != null) {
-                    response.setNickname(author.getNickname());
-                    response.setAvatar(author.getAvatar());
-                }
-                commentResponseMap.put(comment.getCommentId(), response);
+        var threads = buildTree(comments);
+        if (preview && !threads.isEmpty()) {
+            var pages = replyPages(videoId, rootIds, null, null, 2);
+            for (var thread : threads) {
+                var replies = pages.get(thread.getCommentId());
+                thread.setChildren(replies.items());
+                thread.setMoreReplies(replies.hasMore());
             }
         }
+        return new CommentPage(threads, total, current);
+    }
 
-        // 第二遍遍历：构建评论树（平铺所有子评论到顶级评论的 children 中）
-        for (Comment comment : comments) {
-            Long parentId = comment.getParentCommentId();
-            if (!isRootParent(parentId)) {
-                // 子评论需要挂到对应的顶级评论下
-                Long rootParentId = findRootParentId(comments, parentId);
-                if (rootParentId != null && videoResponseMap.containsKey(rootParentId)) {
-                    CommentResponse current = commentResponseMap.get(comment.getCommentId());
-                    // 设置 toUserId 和 toNickname（指向直接父评论）
-                    CommentResponse directParent = commentResponseMap.get(parentId);
-                    if (directParent != null) {
-                        current.setToUserId(directParent.getUserId());
-                        current.setToNickname(directParent.getNickname());
-                    } else {
-                        // 如果父评论是顶级评论
-                        CommentVideoResponse videoParent = videoResponseMap.get(parentId);
-                        if (videoParent != null) {
-                            current.setToUserId(videoParent.getUserId());
-                            current.setToNickname(videoParent.getNickname());
-                        }
+    @Override
+    @Transactional(readOnly = true)
+    public ReplyPage replies(Long videoId, long root, long before, Long beforeTime) {
+        ThrowUtils.throwIf(root <= 0 || before <= 0 || (beforeTime != null &&
+                (beforeTime < 0 || beforeTime > 253402300799999L)), ErrorCode.PARAMS_ERROR);
+        videoLookup.requirePublished(videoId);
+        return replyPages(videoId, List.of(root), before, beforeTime, 10).get(root);
+    }
+
+    private Map<Long,ReplyPage> replyPages(long video, List<Long> roots, Long before, Long beforeTime, int size) {
+        var args = new ArrayList<Object>();
+        var byRoot = new HashMap<Long,List<CommentResponse>>();
+        for (long id : roots) {
+            byRoot.put(id, new ArrayList<>());
+            args.add(video);
+            args.add(id);
+        }
+        String cursor = "";
+        if (before != null) {
+            // Older clients send only an ID. New cursors survive deletion of that row.
+            if (beforeTime == null) {
+                var times = db.queryForList("SELECT create_time FROM comment WHERE video_id=? AND root_comment_id=? AND comment_id=?",
+                        java.sql.Timestamp.class, video, roots.get(0), before);
+                ThrowUtils.throwIf(times.isEmpty(), ErrorCode.NOT_FOUND_ERROR);
+                beforeTime = times.get(0).getTime();
+            }
+            var time = new java.sql.Timestamp(beforeTime);
+            cursor = " AND (create_time < ? OR (create_time = ? AND comment_id < ?))";
+            args.add(time);
+            args.add(time);
+            args.add(before);
+        }
+        // Limit each indexed branch before joining authors. One extra row tells us whether to offer more.
+        String branch = "(SELECT * FROM comment WHERE video_id=? AND root_comment_id=?" + cursor
+                + " ORDER BY create_time DESC,comment_id DESC LIMIT " + (size + 1) + ")";
+        String branches = String.join(" UNION ALL ", Collections.nCopies(roots.size(),branch));
+        String sql = """
+                SELECT c.*,u.nickname,u.avatar,p.user_id AS to_user_id,a.nickname AS to_nickname
+                FROM (%s) c LEFT JOIN `user` u ON u.user_id=c.user_id AND u.is_delete=0
+                LEFT JOIN comment p ON p.comment_id=c.parent_comment_id AND p.video_id=c.video_id
+                LEFT JOIN `user` a ON a.user_id=p.user_id AND a.is_delete=0
+                ORDER BY c.root_comment_id,c.create_time DESC,c.comment_id DESC
+                """.formatted(branches);
+        var mapper = new org.springframework.jdbc.core.BeanPropertyRowMapper<>(CommentResponse.class);
+        db.query(sql, row -> {
+            byRoot.get(row.getLong("root_comment_id")).add(mapper.mapRow(row,0));
+        }, args.toArray());
+        var pages = new HashMap<Long,ReplyPage>();
+        byRoot.forEach((id, rows) -> pages.put(id, new ReplyPage(rows.subList(0,Math.min(size,rows.size())),rows.size()>size)));
+        return pages;
+    }
+
+    private List<CommentVideoResponse> buildTree(List<Comment> comments) {
+        Map<Long, List<Comment>> children = new HashMap<>();
+        Set<Long> userIds = new HashSet<>();
+        for (var comment : comments) {
+            Long parent = comment.getParentCommentId();
+            children.computeIfAbsent(parent == null ? 0L : parent, k -> new ArrayList<>()).add(comment);
+            userIds.add(comment.getUserId());
+        }
+        Map<Long, User> users = new HashMap<>();
+        for (var batch : ListUtil.partition(new ArrayList<>(userIds), CommentThreads.BATCH_SIZE)) {
+            for (var user : userService.listByIds(Set.copyOf(batch))) users.put(user.getUserId(), user);
+        }
+
+        var result = new ArrayList<CommentVideoResponse>();
+        var roots = children.remove(0L);
+        if (roots == null) return result;
+        for (var root : roots) {
+            var thread = new CommentVideoResponse();
+            BeanUtil.copyProperties(root, thread);
+            var author = users.get(root.getUserId());
+            if (author != null) {
+                thread.setNickname(author.getNickname());
+                thread.setAvatar(author.getAvatar());
+            }
+            var replies = new ArrayList<CommentResponse>();
+            var pending = new ArrayDeque<Comment>();
+            pending.add(root);
+            while (!pending.isEmpty()) {
+                var parent = pending.remove();
+                for (var child : children.getOrDefault(parent.getCommentId(), List.of())) {
+                    var reply = new CommentResponse();
+                    BeanUtil.copyProperties(child, reply);
+                    var sender = users.get(child.getUserId());
+                    if (sender != null) {
+                        reply.setNickname(sender.getNickname());
+                        reply.setAvatar(sender.getAvatar());
                     }
-                    // 添加到顶级评论的 children
-                    videoResponseMap.get(rootParentId).getChildren().add(current);
+                    reply.setToUserId(parent.getUserId());
+                    var target = users.get(parent.getUserId());
+                    if (target != null) reply.setToNickname(target.getNickname());
+                    replies.add(reply);
+                    pending.add(child);
                 }
             }
+            replies.sort(Comparator.comparing(CommentResponse::getCreateTime).thenComparing(CommentResponse::getCommentId).reversed());
+            thread.setChildren(replies);
+            result.add(thread);
         }
-
-        // 4. 对顶级评论按时间降序排序
-        rootComments.sort(Comparator.comparing(CommentVideoResponse::getCreateTime).reversed());
-        // 5 每个顶级评论的子评论也按 create_time 降序
-        for (CommentVideoResponse root : rootComments) {
-            root.getChildren().sort(Comparator.comparing(CommentResponse::getCreateTime).reversed());
-        }
-
-        return rootComments;
-    }
-
-    /**
-     * 兼容数据库默认值 0 和历史数据中的 null。
-     */
-    private boolean isRootParent(Long parentId) {
-        return parentId == null || parentId == 0L;
-    }
-
-    /**
-     * 递归查找评论的顶级父评论ID。
-     */
-    private Long findRootParentId(List<Comment> comments, Long commentId) {
-        for (Comment comment : comments) {
-            if (comment.getCommentId().equals(commentId)) {
-                if (isRootParent(comment.getParentCommentId())) {
-                    return commentId; // 找到顶级评论
-                } else {
-                    return findRootParentId(comments, comment.getParentCommentId()); // 递归向上查找
-                }
-            }
-        }
-        return null; // 未找到
+        result.sort(Comparator.comparing(CommentVideoResponse::getCreateTime).thenComparing(CommentVideoResponse::getCommentId).reversed());
+        return result;
     }
 }
-
-
-
-

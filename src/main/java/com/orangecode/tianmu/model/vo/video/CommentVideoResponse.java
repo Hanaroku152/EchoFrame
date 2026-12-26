@@ -24,5 +24,6 @@ public class CommentVideoResponse {
     private Date createTime;
 
     private List<CommentResponse> children;
+    private boolean moreReplies;
 
 }

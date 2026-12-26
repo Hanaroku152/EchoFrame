@@ -1,11 +1,14 @@
 package com.orangecode.tianmu.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.orangecode.tianmu.controller.VideoController;
 import com.orangecode.tianmu.model.entity.Comment;
 import com.orangecode.tianmu.model.entity.User;
 import com.orangecode.tianmu.service.UserService;
+import com.orangecode.tianmu.service.CommentService;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.Date;
 import java.util.List;
@@ -13,8 +16,24 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
 class CommentServiceImplTest {
+    @Test void listKeepsLegacyArrayAndUsesPageEnvelopeOnlyWhenRequested() throws Exception {
+        var service = mock(CommentService.class);
+        when(service.getCommentVideoPage(99L, 2)).thenReturn(new CommentService.CommentPage(List.of(), 21, 2));
+        var controller = new VideoController();
+        ReflectionTestUtils.setField(controller, "commentService", service);
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        var request = get("/video/comment/list").param("videoId", "99");
+        mvc.perform(request).andExpect(jsonPath("$.data").isArray());
+        mvc.perform(request.param("page", "2"))
+                .andExpect(jsonPath("$.data.page").value(2))
+                .andExpect(jsonPath("$.data.items").isArray());
+        verify(service).getCommentVideoList(99L);
+    }
+
     @Test void creationSuppliesCurrentInstantInsteadOfDatabaseTimezoneDefault() {
         var service = spy(new CommentServiceImpl());
         var lookup = mock(com.orangecode.tianmu.application.VideoLookup.class);

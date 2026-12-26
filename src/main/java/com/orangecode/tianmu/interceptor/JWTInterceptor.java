@@ -31,6 +31,7 @@ public class JWTInterceptor implements HandlerInterceptor {
             "/api/video/detail",
             "/api/video/bullets/window",
             "/api/video/comment/list",
+            "/api/video/comment/replies",
             "/api/video/submit/list",
             "/api/video/coin/list",
             "/api/video/like/list",

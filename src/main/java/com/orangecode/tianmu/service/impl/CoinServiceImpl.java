@@ -49,11 +49,10 @@ public class CoinServiceImpl extends ServiceImpl<CoinMapper, Coin> implements Co
                 || videoActionRequest.getVideoId() <= 0, ErrorCode.PARAMS_ERROR);
         long userId = currentUser.requireMatchingUser(videoActionRequest.getUserId());
 
+        videoLookup.lockPublished(videoActionRequest.getVideoId());
+
         // 校验判断用户是否已经投币
         ThrowUtils.throwIf(this.lambdaQuery().eq(Coin::getVideoId, videoActionRequest.getVideoId()).eq(Coin::getUserId, userId).exists(), ErrorCode.VIDEO_COIN_ERROR);
-
-        // 校验判断视频是否存在
-        videoLookup.requireExists(videoActionRequest.getVideoId());
 
         // 校验判断用户是否存在
         User user = userService.lambdaQuery().eq(User::getUserId, userId).one();

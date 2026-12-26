@@ -138,7 +138,7 @@ class InteractionWriteTest {
             ReflectionTestUtils.setField(service, "userService", users);
             ReflectionTestUtils.setField(service, "videoStatsService", stats);
         }
-        for (Object service : new Object[]{favorites, coins}) ReflectionTestUtils.setField(service, "videoLookup", lookup);
+        for (Object service : new Object[]{favorites, coins, videos}) ReflectionTestUtils.setField(service, "videoLookup", lookup);
         ReflectionTestUtils.setField(favorites, "counterUtil", counter);
         ReflectionTestUtils.setField(coins, "userStatsService", balances);
         ReflectionTestUtils.setField(videos, "userStatsService", balances);
@@ -264,7 +264,6 @@ class InteractionWriteTest {
         UserStats wallet = new UserStats(); wallet.setUserId(1L); wallet.setCoinCount(balance);
         doReturn(query(user, true)).when(users).lambdaQuery();
         doReturn(query(wallet, true)).when(balances).lambdaQuery(); when(balances.getById(1L)).thenReturn(wallet);
-        doReturn(query(null, true)).when(videos).lambdaQuery();
         doReturn(query(null, liked)).when(likes).lambdaQuery();
         doReturn(query(null, favorited)).when(favorites).lambdaQuery();
         doReturn(query(null, coined)).when(coins).lambdaQuery();

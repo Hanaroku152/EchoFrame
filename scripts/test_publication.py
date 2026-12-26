@@ -9,6 +9,13 @@ spec.loader.exec_module(scanner)
 
 
 class PublicationScannerTest(unittest.TestCase):
+    def test_comment_watch_smoke_has_no_literal_minio_credentials(self):
+        script = Path(__file__).with_name("smoke_comment_watch_restart.py")
+        self.assertEqual([], scanner.findings(script.name, script.read_bytes()))
+        for key in ("ACCESS_KEY", "SECRET_KEY"):
+            literal = f'    TIANMU_MINIO_{key}="synthetic-fixture",'
+            self.assertEqual("credential-literal", scanner.findings(script.name, literal.encode())[0]["rule"])
+
     def test_credentials_in_java_yaml_and_docs_are_reported_without_values(self):
         synthetic = "synthetic-credential-for-test"
         for path, content in [("Config.java", 'public static final String EMAIL_PASSWORD = "' + synthetic + '";'),

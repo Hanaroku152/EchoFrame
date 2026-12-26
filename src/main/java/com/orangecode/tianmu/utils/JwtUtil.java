@@ -12,6 +12,7 @@ import org.apache.commons.lang3.StringUtils;
 import java.security.Key;
 import java.time.Duration;
 import java.util.Date;
+import java.util.UUID;
 public final class JwtUtil {
     /**
      * 过期时间目前设置成2天，这个配置随业务需求而定
@@ -27,6 +28,7 @@ public final class JwtUtil {
         // 过期时间
         Date expiryDate = new Date(System.currentTimeMillis() + expiration.toMillis());
         return Jwts.builder()
+                .setId(UUID.randomUUID().toString())
                 .setSubject(id) // 将id放进JWT
                 .setIssuedAt(new Date()) // 设置JWT签发时间
                 .setExpiration(expiryDate)  // 设置过期时间

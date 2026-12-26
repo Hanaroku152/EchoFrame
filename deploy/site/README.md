@@ -47,6 +47,20 @@ docker compose --env-file /opt/tianmu-site/config/release.env -f deploy/site/com
 
 部署前执行 [20261112_password_hash.sql](migrations/20261112_password_hash.sql)，将不足 128 字符的旧密码列扩容到 255；当前站点结构已为 255，脚本保持原值。先更新全部密码登录实例，再开放登录和注册写入，避免新哈希被旧实例拒绝。回滚须使用同时支持新旧哈希的版本，已升级密码无法还原为旧 MD5。旧账号无需批量重置密码，长期不使用密码登录的账号仍保留旧哈希。
 
+### 注册、关注和投稿升级
+
+新库使用 `business-schema.sql`。既有 MySQL 8 业务库先备份并暂停业务写入，使用遇错停止的客户端执行 [20261226_business_writes.sql](migrations/20261226_business_writes.sql)。重复的有效邮箱须人工核对处理。重复关注默认中止，核对后在同一会话设置 `SET @follow_repair_approved = 1` 再执行。每组保留最小 ID，其余归档到 `follow_duplicate_archive`。脚本创建唯一索引并按实际关注关系重算关注数与粉丝数。DDL 分步提交，可修复后重跑。确认索引和 `video_submission` 表就绪再切换前后端并恢复写入。
+
+已有业务库还需执行 [20261226_comment_threads.sql](migrations/20261226_comment_threads.sql) 为主评论分页和批量查找回复建立联合索引。脚本可重复执行，大表请预留建索引时间。
+
+升级评论预览和封面清理前，先备份并暂停所有评论写入（包括自动回复），使用支持 DELIMITER 的 MySQL 客户端执行 [20261226_feedback_paging_cleanup.sql](migrations/20261226_feedback_paging_cleanup.sql)。脚本回填回复的根评论 ID，创建按时间翻页的联合索引和封面重试表。遇到孤立或循环回复时会中止，请核对并修复原始父子关系，再运行脚本。所有业务实例升级完成后再恢复写入。旧版本写入的回复需要再次回填。新库已包含这些结构。
+
+网页每页最多读取 20 条主评论和每条的 2 条最新回复，展开后每次再读 10 条。未请求预览的旧客户端仍可获取完整回复。MySQL 8.0.19 及以上还会在删除递归查询内部限制返回量。封面删除失败时，业务服务将对象名写入 `cover_cleanup`，每分钟最多重试 20 条，再次失败后等待 5 分钟。重试前检查稿件引用。升级期间保持存储桶和下载地址不变，监控 `cover_cleanup_enqueue_failed`，入队失败时需按日志核对对象。
+
+评论和弹幕的点赞、删除都依赖 `feedback_reaction` 表。新库初始化已包含该表。既有库若缺表，请在发布前执行 [20261108_feedback_reactions.sql](migrations/20261108_feedback_reactions.sql)。该脚本可重复执行，保留已有点赞记录。
+
+投稿重试须沿用同一 `submissionId` 和内容。网页端按账号和视频文件哈希在浏览器本地保存待确认的 UUID，收到成功响应后清除。刷新或重新进入上传页后，选择同一视频、封面并填写相同信息即可重试。若要另发一稿，先在稿件管理中核对，再选择“另发新稿”生成新 UUID。切换浏览器或清除本地存储后无法恢复待确认的 UUID。未传 ID 的旧客户端按同一用户的完整投稿内容去重。
+
 ### 视频互动唯一约束升级
 
 新版点赞、收藏、投币和三连依赖每张互动表的用户与视频组合唯一约束。新库结构已包含约束。既有库使用 [20261112_interaction_uniqueness.sql](migrations/20261112_interaction_uniqueness.sql)，执行前备份业务库并停止所有互动写入，完成迁移和应用切换后再开放入口。

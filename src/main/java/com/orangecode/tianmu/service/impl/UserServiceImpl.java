@@ -38,6 +38,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.orangecode.tianmu.application.PasswordHashes;
+import com.orangecode.tianmu.application.CurrentUser;
+import com.orangecode.tianmu.application.SessionAuthentication;
 
 /**
  * 用户服务实现类
@@ -51,7 +53,7 @@ import com.orangecode.tianmu.application.PasswordHashes;
  * <p>
  * 核心特性：
  * - 事务管理：注册接口添加@Transactional保证数据一致性；
- * - 并发安全：注册环节使用synchronized锁避免重复注册；
+ * - 注册邮箱由数据库唯一约束保护；
  * - 数据校验：全链路参数校验，抛出标准化BusinessException；
  * - 安全加密：新密码使用随机盐PBKDF2，旧密码在成功登录时升级；
  * - 缓存管理：Redis存储验证码、JWT令牌，设置过期时间。
@@ -80,6 +82,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
      */
     @Resource
     private FollowService followService;
+
+    @Resource
+    private CurrentUser currentUser;
+
+    @Resource
+    private SessionAuthentication sessionAuthentication;
 
     /**
      * 发送验证码（注册/验证码登录前置接口）
@@ -146,7 +154,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         // 4. 创建用户实体（密码加密、赋值基础信息）
         User newUser = createUser(registerRequest);
 
-        // 5. 并发安全保存用户+生成JWT令牌（synchronized锁避免重复注册）
         return saveUserAndGenerateToken(newUser, registerRequest.getAccount());
     }
 
@@ -277,19 +284,10 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         return userInfoResponse;
     }
 
-    /**
-     * 用户登出接口
-     * <p>
-     * 核心逻辑：删除Redis中存储的用户JWT令牌，销毁登录态。
-     *
-     * @param userId  用户唯一标识ID（非空）
-     * @param request HTTP请求对象（暂未使用，预留扩展）
-     * @return boolean 登出结果：true-成功，false-失败（当前逻辑恒返回true）
-     */
     @Override
     public boolean userLogout(Long userId, HttpServletRequest request) {
-        // 删除Redis中的JWT令牌，销毁登录态
-        stringRedisTemplate.delete(userId.toString());
+        long actor = currentUser.requireMatchingUser(userId);
+        ThrowUtils.throwIf(!sessionAuthentication.logout(actor, request.getHeader("Authorization")), ErrorCode.NOT_LOGIN_ERROR);
         return true;
     }
 
@@ -397,51 +395,25 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         return user;
     }
 
-    /**
-     * 保存用户并生成Token（并发安全处理）
-     * <p>
-     * 核心逻辑：
-     * 1. synchronized锁（account.intern()）：使用字符串常量池锁，避免不同对象的相同账号并发问题；
-     * 2. 保存用户实体 + 初始化用户统计信息；
-     * 3. 删除Redis中的验证码；
-     * 4. 生成JWT令牌并存储到Redis；
-     * 5. 组装登录响应VO并返回。
-     *
-     * @param user    待保存的用户实体
-     * @param account 注册账号（邮箱）
-     * @return LoginResponse 登录响应VO
-     * @throws BusinessException 抛出场景：保存用户/统计信息失败 → ErrorCode.SYSTEM_ERROR（用户注册失败）。
-     */
     private LoginResponse saveUserAndGenerateToken(User user, String account) {
-        // 并发安全锁：避免同一账号多次注册
-        synchronized (account.intern()) {
-            // 1. 保存用户实体
-            boolean saveSuccess = this.save(user);
-            // 2. 初始化用户统计信息（粉丝数、关注数等默认0）
-            UserStats stats = new UserStats();
-            stats.setUserId(user.getUserId());
-            boolean saveStatsSuccess = userStatsService.save(stats);
-
-            // 校验保存结果，失败则抛出系统异常
-            if (!saveSuccess || !saveStatsSuccess) {
-                throw new BusinessException(ErrorCode.SYSTEM_ERROR, "用户注册失败");
-            }
-
-            // 3. 删除Redis中的验证码，避免重复使用
-            stringRedisTemplate.delete(account);
-
-            // 4. 生成JWT令牌并存储到Redis（过期时间JWT_TIME_OUT天）
-            String token = JwtUtil.generate(user.getUserId().toString());
-            stringRedisTemplate.opsForValue().set(user.getUserId().toString(), token, JWTConstant.JWT_TIME_OUT, TimeUnit.DAYS);
-
-            // 5. 组装登录响应VO（用户信息+统计信息+Token）
-            LoginResponse response = new LoginResponse();
-            BeanUtil.copyProperties(user, response);
-            BeanUtil.copyProperties(stats, response);
-            response.setToken(token);
-
-            return response;
+        try {
+            ThrowUtils.throwIf(!save(user), ErrorCode.SYSTEM_ERROR, "用户注册失败");
+        } catch (org.springframework.dao.DuplicateKeyException duplicate) {
+            throw new BusinessException(ErrorCode.USER_ALREADY_EXISTS);
         }
+        UserStats stats = new UserStats();
+        stats.setUserId(user.getUserId());
+        ThrowUtils.throwIf(!userStatsService.save(stats), ErrorCode.SYSTEM_ERROR, "用户注册失败");
+
+        stringRedisTemplate.delete(account);
+        String token = JwtUtil.generate(user.getUserId().toString());
+        stringRedisTemplate.opsForValue().set(user.getUserId().toString(), token, JWTConstant.JWT_TIME_OUT, TimeUnit.DAYS);
+
+        LoginResponse response = new LoginResponse();
+        BeanUtil.copyProperties(user, response);
+        BeanUtil.copyProperties(stats, response);
+        response.setToken(token);
+        return response;
     }
 
     /**

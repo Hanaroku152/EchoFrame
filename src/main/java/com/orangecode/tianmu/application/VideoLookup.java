@@ -12,9 +12,6 @@ import org.springframework.stereotype.Service;
 public final class VideoLookup {
     private final VideoMapper videos;
     public VideoLookup(VideoMapper videos) { this.videos = videos; }
-    public void requireExists(Long id) {
-        ThrowUtils.throwIf(!videos.exists(new LambdaQueryWrapper<Video>().eq(Video::getVideoId, id)), ErrorCode.VIDEO_NOT_FOUND_ERROR);
-    }
 
     /** Public danmaku writes must not target deleted, unpublished or withdrawn videos. */
     public void requirePublished(Long id) {
