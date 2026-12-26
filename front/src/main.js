@@ -41,7 +41,7 @@ app.mount('#app')
 // 只有其他标签页（同源的）会收到这个 storage 事件。
 window.addEventListener('storage', (event) => {
   if (event.key === TIANMU_USER) {
-    const userStore = useUserStore(); // 替换成你的 store 实例
-    userStore.syncStoredUser(event.newValue);
+    // 等待事件送达期间，本页可能已写入更新的关注数或登录信息。
+    useUserStore().syncStoredUser();
   }
 });

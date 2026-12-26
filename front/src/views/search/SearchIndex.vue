@@ -26,7 +26,6 @@
                                             {{ item.name }}
                                             <div class="nav-slider" v-if="index === routerIndex"></div>
                                         </div>
-                                        <!-- <span class="nav-num">{{ 0 }}</span> -->
                                     </li>
                                 </ul>
                             </nav>
@@ -71,25 +70,11 @@ export default {
         }
     },
     methods: {
-
-        // 获取个分类相关数量
-        async getCount() {
-            const keyword = encodeURIComponent(this.keyword); // 对特殊字符进行编译
-            const res = await this.$get("/search/count", {params: {keyword: keyword}});
-            this.$store.commit("updateMatchingCount", res.data.data);
-        },
-
         // 跳转对应类型
         changeNav(path) {
             if (this.$route.path.startsWith(path)) return;
-            this.$router.push(`${path}?keyword=${this.keyword}`);
+            this.$router.push({ path, query: { keyword: this.keyword } });
         }
-    },
-    created() {
-        
-    },
-    watch: {
-        
     }
 }
 </script>
@@ -210,14 +195,6 @@ export default {
     background-color: var(--main-color);
     top: 30px;
     border-radius: 2px;
-}
-
-.nav-num {
-    padding: 1px var(--v_xxs);
-    border-radius: var(--v_smx);
-    font-size: var(--v_fs_6);
-    color: var(--v_text2);
-    background: var(--v_graph_bg_regular);
 }
 
 .search-line {

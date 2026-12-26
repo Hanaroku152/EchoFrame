@@ -1,8 +1,194 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import { sessionFixture } from './helpers/session-fixture.mjs'
 
+test('unknown follow state, self and stale actors never send a relationship mutation', async () => {
+  const f = sessionFixture()
+  try {
+    let sent = 0
+    f.business.defaults.adapter = async config => {
+      sent++
+      return { data: { code: 200, data: true }, status: 200, config }
+    }
+    for (const state of [undefined, null, false, '0', '1', -1, 3]) {
+      await f.users.handleFocusAction('alice', 'creator', state)
+    }
+    await f.users.handleFocusAction('alice', 'alice', 0)
+    await f.users.handleFocusAction('other', 'creator', 1)
+    assert.equal(sent, 0)
+    assert.equal(f.users.user.following, undefined)
+  } finally { f.close() }
+})
+
+test('only a successful follow change for the current session updates the stored count', async () => {
+  const f = sessionFixture()
+  try {
+    let finish
+    f.business.defaults.adapter = config => new Promise(resolve => {
+      finish = () => resolve({ data: { code: 200, data: true }, status: 200, config })
+    })
+    for (const [type, expected] of [[0, 1], [1, 0], [0, 7]]) {
+      const pending = f.users.handleFocusAction('alice', 'creator', type)
+      await new Promise(resolve => setImmediate(resolve))
+      if (expected === 7) f.users.login({ userId: 'bob', token: 'fixture-new-token', following: 7 })
+      finish()
+      await pending
+      assert.equal(f.users.user.following, expected)
+      assert.equal(JSON.parse(localStorage.getItem('TIANMU_USER')).following, expected)
+    }
+  } finally { f.close() }
+})
+
+test('out-of-order follow results count only confirmed changes and keep mutual unfollows nonnegative', async () => {
+  const f = sessionFixture()
+  try {
+    f.users.login({ ...f.users.user, following: 10 })
+    const finish = new Map()
+    f.business.defaults.adapter = config => new Promise(resolve => {
+      const { creatorId } = JSON.parse(config.data)
+      finish.set(creatorId, data => resolve({ data: { code: 200, data }, status: 200, config }))
+    })
+    const check = count => {
+      const stored = JSON.parse(localStorage.getItem('TIANMU_USER'))
+      assert.equal(f.users.user.following, count)
+      assert.equal(stored.following, count)
+      assert.equal('follow' in stored, false)
+    }
+    const pending = [0, 0, 1, 2].map((type, id) => f.users.handleFocusAction('alice', id, type))
+    await new Promise(resolve => setImmediate(resolve))
+    finish.get(1)(true)
+    await pending[1]
+    check(11)
+    finish.get(2)(false)
+    assert.equal(await pending[2], undefined)
+    check(11)
+    finish.get(3)(true)
+    await pending[3]
+    check(10)
+    finish.get(0)(true)
+    await pending[0]
+    check(11)
+    f.business.defaults.adapter = async config => ({ data: { code: 200, data: true }, status: 200, config })
+    f.users.login({ ...f.users.user, following: 0 })
+    await f.users.handleFocusAction('alice', 3, 2)
+    check(0)
+  } finally { f.close() }
+})
+
+test('a follow merges into the latest same-session count without replacing other tab updates', async () => {
+  const f = sessionFixture()
+  try {
+    f.business.defaults.adapter = async config => {
+      localStorage.setItem('TIANMU_USER', JSON.stringify({ ...f.users.user, following: '12', coinCount: 6 }))
+      return { data: { code: 200, data: true }, status: 200, config }
+    }
+    await f.users.handleFocusAction('alice', 'creator', 0)
+    assert.equal(f.users.user.following, 13)
+    const stored = JSON.parse(localStorage.getItem('TIANMU_USER'))
+    assert.equal(stored.following, 13)
+    assert.equal(stored.coinCount, 6)
+  } finally { f.close() }
+})
+
+test('a delayed storage notification cannot rewind a newer follow count', async () => {
+  const f = sessionFixture()
+  try {
+    const main = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
+    const listener = main.slice(main.indexOf("window.addEventListener('storage'"))
+    let onStorage
+    new Function('window', 'useUserStore', 'TIANMU_USER', listener)(
+      { addEventListener: (_, handler) => { onStorage = handler } }, () => f.users, 'TIANMU_USER')
+    const old = JSON.stringify({ ...f.users.user, following: 10 })
+    localStorage.setItem('TIANMU_USER', old)
+    f.business.defaults.adapter = async config => ({ data: { code: 200, data: true }, status: 200, config })
+    await f.users.handleFocusAction('alice', 'creator', 0)
+    onStorage({ key: 'TIANMU_USER', newValue: old })
+    assert.equal(f.users.user.following, 11)
+    localStorage.removeItem('TIANMU_USER')
+    onStorage({ key: 'TIANMU_USER', newValue: null })
+    assert.equal(f.users.isLogin, false)
+  } finally { f.close() }
+})
+
+test('a queued follow cannot run under a replacement token', async () => {
+  const f = sessionFixture()
+  try {
+    let sent = false
+    f.business.defaults.adapter = () => { sent = true; throw new Error('unexpected request') }
+    const pending = f.users.handleFocusAction('alice', 'creator', 0)
+    f.users.login({ userId: 'alice', token: 'fixture-new-token', following: 5 })
+    await pending
+    assert.equal(sent, false)
+    assert.equal(f.users.user.following, 5)
+  } finally { f.close() }
+})
+
+test('a submission merges into the latest stored counters for the same session', () => {
+  const f = sessionFixture()
+  try {
+    localStorage.setItem('TIANMU_USER', JSON.stringify({ ...f.users.user, videoCount: 7, following: 9 }))
+    f.users.updateVideoCount(f.users.user.token)
+    const user = JSON.parse(localStorage.getItem('TIANMU_USER'))
+    assert.equal(user.videoCount, 8)
+    assert.equal(user.following, 9)
+    assert.equal(f.users.user.videoCount, 8)
+  } finally { f.close() }
+})
+
+test('a late follow or submission cannot restore a session removed in another tab', async () => {
+  const f = sessionFixture()
+  try {
+    const token = f.users.user.token
+    f.users.updateVideoCount(token)
+    assert.equal(JSON.parse(localStorage.getItem('TIANMU_USER')).videoCount, 1)
+    f.business.defaults.adapter = async config => {
+      localStorage.removeItem('TIANMU_USER')
+      return { data: { code: 200, data: true }, status: 200, config }
+    }
+    await f.users.handleFocusAction('alice', 'creator', 0)
+    f.users.updateVideoCount(token)
+    assert.equal(localStorage.getItem('TIANMU_USER'), null)
+    assert.equal(f.users.user.videoCount, 1)
+    assert.equal(f.users.user.following, undefined)
+  } finally { f.close() }
+})
+
 const rejected = () => new Response(JSON.stringify({ code: 'UNAUTHORIZED' }), { status: 401, headers: { 'Content-Type': 'application/json' } })
+
+test('logout clears only the session that sent it, including across tabs', async () => {
+  for (const rotation of ['none', 'same-tab', 'other-tab']) {
+    const f = sessionFixture()
+    try {
+      let finish
+      f.business.defaults.adapter = config => new Promise(resolve => {
+        finish = () => resolve({ data: { code: 200, data: true }, status: 200, config })
+      })
+      const pending = f.users.handleLogout()
+      await new Promise(resolve => setImmediate(resolve))
+      const next = { userId: 'alice', token: 'fixture-new-token' }
+      if (rotation === 'same-tab') f.users.login(next)
+      if (rotation === 'other-tab') localStorage.setItem('TIANMU_USER', JSON.stringify(next))
+      finish()
+      await pending
+      assert.equal(f.users.isLogin, rotation !== 'none')
+      assert.deepEqual(JSON.parse(localStorage.getItem('TIANMU_USER')), rotation === 'none' ? null : next)
+    } finally { f.close() }
+  }
+})
+
+test('logout cannot send a newly rotated token while waiting for the request interceptor', async () => {
+  const f = sessionFixture()
+  try {
+    let sent = false
+    f.business.defaults.adapter = () => { sent = true; throw new Error('unexpected request') }
+    const pending = f.users.handleLogout()
+    f.users.login({ userId: 'alice', token: 'fixture-new-token' })
+    await pending
+    assert.equal(sent, false)
+    assert.equal(f.users.user.token, 'fixture-new-token')
+  } finally { f.close() }
+})
 
 test('expired send clears private state but keeps the assistant open for login', async () => {
   const f = sessionFixture(); globalThis.fetch = async () => rejected()

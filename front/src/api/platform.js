@@ -10,9 +10,10 @@ export const uploadApi = {
 }
 
 // 投稿
-export const submitFile = (videoInfo) => {
+export const submitFile = (videoInfo, token) => {
     return request({
         url: "/video/submit",
+        authToken: token,
         method: "POST",
         data: videoInfo,
         headers: {

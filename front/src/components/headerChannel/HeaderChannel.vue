@@ -40,7 +40,12 @@ export default {
   methods: {
     ...mapActions(useVideoStore, ['getCategoryList']), ...mapActions(useUserStore, ['updateDialogVisible']),
     async loadCategories() { if (this.loading) return; this.loading = true; try { await this.getCategoryList(); } finally { this.loading = false; } },
-    scrollFeed(event) { event.preventDefault(); this.$router.push('/').then(() => this.$nextTick(() => document.getElementById('recommended-feed')?.scrollIntoView())) },
+    async scrollFeed(event) {
+      event.preventDefault()
+      await this.$router.push('/')
+      await this.$nextTick()
+      document.getElementById('recommended-feed')?.scrollIntoView()
+    },
     openFollowing() { if (!this.isLogin) return this.updateDialogVisible(true); this.$router.push(`/user/${this.user.userId}/upload`); },
   },
 };

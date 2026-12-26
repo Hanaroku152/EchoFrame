@@ -112,11 +112,13 @@
         v-if="item.children"
         :isWideWindow="isWideWindow"
         :subCommentList="item.children"
+        :moreReplies="item.moreReplies"
+        :loading="item.loadingReplies"
+        @load-more="loadReplies(item)"
         :authorUid="authorUid"
         :rootCommentId="item.commentId"
         @sub-reply="handleReply"
-        @del-subComment="delSubComment"
-        :delOneComment="delOneComment"
+        @delete-reply="reply => deleteComment(reply.commentId, reply)"
       />
       <div
         class="reply-box-container"
@@ -125,6 +127,7 @@
         <div class="reply-box box-active">
           <ReplyTextarea
             ref="ReplyTextareaRef"
+            :key="commentInfo.parentCommentId"
             :placeholder="replyPlaceHolder"
             :isWideWindow="isWideWindow"
             :commentInfo="commentInfo"
@@ -135,10 +138,10 @@
       </div>
       <div class="bottom-line"></div>
     </div>
-    <nav v-if="isLogin && commentList.length > 20" class="comment-pagination" aria-label="评论分页">
-      <button type="button" :disabled="currentPage === 1" @click="changePage(currentPage - 1)">上一页</button>
-      <span>第 {{ currentPage }} / {{ pageCount }} 页</span>
-      <button type="button" :disabled="currentPage === pageCount" @click="changePage(currentPage + 1)">下一页</button>
+    <nav v-if="isLogin && pageCount > 1" class="comment-pagination" aria-label="评论分页">
+      <button type="button" :disabled="loading || page === 1" @click="changePage(page - 1)">上一页</button>
+      <span>第 {{ page }} / {{ pageCount }} 页</span>
+      <button type="button" :disabled="loading || page === pageCount" @click="changePage(page + 1)">下一页</button>
     </nav>
     <div class="reply-loading" v-if="loading">正在加载...</div>
     <div class="no-any" v-if="commentList.length === 0 && !loading">
@@ -158,7 +161,7 @@
       v-if="!isLogin && commentList.length >= 2"
       @click="toLogin"
     >
-      登录后查看 {{ commentList.length }}+ 条评论
+      登录后查看 {{ total }}+ 条评论
     </div>
   </div>
 </template>
@@ -169,7 +172,7 @@ import SubComment from "@/components/Comment/SubComment.vue";
 import FeedbackLikeButton from "@/components/Comment/FeedbackLikeButton.vue";
 import ReplyTextarea from "@/components/Comment/ReplyTextarea.vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { fetchCommentList, fetchDeleteComment } from "@/api/video.js";
+import { fetchCommentList, fetchDeleteComment, fetchReplies } from "@/api/video.js";
 import { handleNum, formatStandardDateTime } from "@/lib/utils.js";
 import { useUserStore } from "@/store/user";
 import { mapState, mapActions } from "pinia";
@@ -195,6 +198,9 @@ export default {
       lastClickCmtId: "", //上一次点击回复的评论的id
       commentList: [],
       page: 1,
+      total: 0,
+      listController: null,
+      disposed: false,
       loading: false, // 是否正在加载评论
     };
   },
@@ -233,128 +239,121 @@ export default {
   },
   computed: {
     ...mapState(useUserStore, ["user", "isLogin"]),
-    pageCount() { return Math.max(1, Math.ceil(this.commentList.length / 20)); },
-    currentPage() { return Math.min(this.page, this.pageCount); },
-    visibleComments() { return this.isLogin ? this.commentList.slice((this.currentPage - 1) * 20, this.currentPage * 20) : this.commentList.slice(0, 2); },
+    pageCount() { return Math.max(1, Math.ceil(this.total / 20)); },
+    visibleComments() { return this.isLogin ? this.commentList : this.commentList.slice(0, 2); },
   },
   methods: {
     ...mapActions(useUserStore, ["updateDialogVisible"]),
-    changePage(page) {
-      this.page = Math.max(1, Math.min(page, this.pageCount));
-      this.commentInfo.rootCommentId = '';
-      this.$nextTick(() => this.$el.closest('.comment')?.scrollIntoView({ block: 'start', behavior: 'auto' }));
+    async changePage(page) {
+      if (!await this.getCommentList(page)) return;
+      this.$nextTick(() => this.$el?.closest('.comment')?.scrollIntoView({ block: 'start', behavior: 'auto' }));
     },
     toLogin() {
       this.updateDialogVisible(true);
     },
     // 获取评论列表
-    async getCommentList() {
+    async getCommentList(page = 1) {
+      this.listController?.abort();
+      this.listController = new AbortController();
+      const { signal } = this.listController;
+      const videoId = this.$route.params.videoId;
       this.loading = true;
-
       try {
-        const res = await fetchCommentList(this.$route.params.videoId);
-        if (res.code === 200) {
-          this.commentList = res.data;
-          this.page = 1;
-          this.loading = false;
-        }
+        const res = await fetchCommentList(videoId, page, signal);
+        if (signal.aborted || this.$route.params.videoId !== videoId || res.code !== 200) return false;
+        this.commentList = res.data.items;
+        this.total = Number(res.data.total);
+        this.page = res.data.page;
+        this.commentInfo.rootCommentId = "";
+        this.lastClickCmtId = "";
+        return true;
       } catch (error) {
-        ElMessage.error("获取评论失败：" + error);
+        if (!signal.aborted) ElMessage.error("获取评论失败：" + error);
+        return false;
       } finally {
-        this.loading = false;
+        if (!signal.aborted) this.loading = false;
       }
     },
 
-    // 删除根评论
-    async deleteComment(id) {
-      ElMessageBox.confirm(
-        "删除评论后，评论下所有回复都会被删除,是否继续?",
-        "提示",
-        {
-          confirmButtonText: "确定",
-          cancelButtonText: "取消",
-          type: "warning",
+    async loadReplies(root) {
+      if (!root.moreReplies || root.loadingReplies || this.loading) return;
+      const { signal } = this.listController;
+      const videoId = this.$route.params.videoId;
+      root.loadingReplies = true;
+      try {
+        const { commentId, cursorTime } = root.children.at(-1);
+        const res = await fetchReplies(videoId, root.commentId, commentId, signal, cursorTime);
+        if (signal.aborted || this.disposed || this.$route.params.videoId !== videoId) return;
+        root.children.push(...res.data.items);
+        root.moreReplies = res.data.hasMore;
+      } catch (error) {
+        if (!signal.aborted) ElMessage.error("获取回复失败：" + error);
+      } finally {
+        root.loadingReplies = false;
+      }
+    },
+    async deleteComment(id, reply) {
+      const videoId = this.$route.params.videoId;
+      const { userId, token } = this.user;
+      const current = () => !this.disposed && this.$route.params.videoId === videoId &&
+        this.user.userId === userId && this.user.token === token;
+      try {
+        await ElMessageBox.confirm("删除评论后，评论下所有回复都会被删除,是否继续?", "提示", {
+          confirmButtonText: "确定", cancelButtonText: "取消", type: "warning",
+        });
+      } catch {
+        return;
+      }
+      if (!current()) return;
+      try {
+        const res = await fetchDeleteComment(id, videoId, token);
+        if (!current() || res.code !== 200) return;
+        ElMessage.success("删除评论成功");
+        if (Number.isInteger(res.data)) {
+          // A deleted subtree may contain replies outside the current preview.
+          this.delOneComment(res.data);
+          return this.getCommentList(this.page);
         }
-      )
-        .then(async () => {
-          try {
-            const res = await fetchDeleteComment(
-              id,
-              this.$route.params.videoId
-            );
-            if (res.code === 200) {
-              ElMessage.success("删除评论成功");
-              let delCount = 0;
-              this.commentList = this.commentList.filter((item) => {
-                if (item.commentId !== id) {
-                  return true;
-                } else {
-                  // 根评论数量+子评论数量——删除的评论数量
-                  delCount = item.children?.length + 1;
-                }
-              });
-              this.delOneComment(delCount);
-            }
-          } catch (error) {
-            ElMessage.error(error);
-          }
-        })
-        .catch(() => {});
+        if (reply) return this.delSubComment(reply);
+        const root = this.commentList.find(item => item.commentId === id);
+        if (root) {
+          this.commentList = this.commentList.filter(item => item !== root);
+          this.total--;
+          this.delOneComment(1 + (root.children?.length || 0));
+        }
+        await this.getCommentList(this.page);
+      } catch (error) {
+        if (current()) ElMessage.error("删除评论失败：" + error);
+      }
     },
 
     // 删除子评论
     delSubComment(comment) {
       let rootItem = this.getRootComment(this.commentList, comment);
       if (rootItem) {
-        const idsToDelete = this.getAllCommentsToDelete(
-          rootItem,
-          comment.commentId
-        );
-        rootItem.children = rootItem.children.filter(
-          (comment) => !idsToDelete.includes(comment.commentId)
-        );
-        // idsToDelete.length是删除的评论数量F
-        this.delOneComment(idsToDelete.length);
+        const children = new Map();
+        for (const child of rootItem.children) {
+          if (!children.has(child.parentCommentId)) children.set(child.parentCommentId, []);
+          children.get(child.parentCommentId).push(child.commentId);
+        }
+        const deleted = new Set([comment.commentId]);
+        for (const id of deleted) {
+          for (const child of children.get(id) || []) deleted.add(child);
+        }
+        rootItem.children = rootItem.children.filter(child => !deleted.has(child.commentId));
+        this.delOneComment(deleted.size);
       }
     },
 
-    getAllCommentsToDelete(rootItem, commentId) {
-      let idsToDelete = [commentId];
-
-      function findChildren(parentCommentId) {
-        rootItem.children.forEach((comment) => {
-          if (comment.parentCommentId === parentCommentId) {
-            idsToDelete.push(comment.commentId);
-            findChildren(comment.commentId); // 递归查找子评论
-          }
-        });
-      }
-
-      findChildren(commentId); // 从指定评论开始查找子评论
-      return idsToDelete;
-    },
-    // 清空评论列表
     clearCommentList() {},
 
     // 新插入评论的回调
     addComment(comment) {
-      // 只要有parentCommentId就是子评论（后代评论），否则是根评论
-      if (comment.parentCommentId) {
-        // 回复评论尾插
-        let rootItem = this.getRootComment(this.commentList, comment);
-
-        if (rootItem) {
-          if (rootItem.children) {
-            rootItem.children.push(comment);
-          } else {
-            // 没有children就创建children属性
-            rootItem.children = [comment];
-          }
-        }
-      } else {
-        // 根评论头插
-        this.commentList.unshift(comment);
+      if (!comment.parentCommentId || comment.parentCommentId === "0") {
+        return this.getCommentList(1);
       }
+      const root = this.getRootComment(this.commentList, comment);
+      if (root) root.children.unshift(comment);
     },
 
     // 更新获取到的全部子评论
@@ -413,14 +412,15 @@ export default {
       this.replyPlaceHolder = "回复 @" + comment.nickname + "：";
       this.$nextTick(() => {
         // 让回复输入框聚焦
-        this.$refs.ReplyTextareaRef[0].focusTextarea();
+        this.$refs.ReplyTextareaRef?.[0]?.focusTextarea();
       });
     },
 
     // 根据子评论获取根评论
     getRootComment(commentList, comment) {
       for (let rootComment of commentList) {
-        if (rootComment.commentId === comment.parentCommentId) {
+        if (rootComment.commentId === comment.parentCommentId ||
+            rootComment.children?.some(child => child.commentId === comment.commentId)) {
           return rootComment;
         }
 
@@ -438,9 +438,15 @@ export default {
     window.addEventListener("scroll", this.handleScroll);
   },
   beforeUnmount() {
+    this.disposed = true;
+    this.listController?.abort();
     window.removeEventListener("scroll", this.handleScroll);
   },
-  watch: {},
+  watch: {
+    isLogin(loggedIn) {
+      if (!loggedIn && (this.page !== 1 || this.loading)) this.getCommentList(1);
+    },
+  },
 };
 </script>
 

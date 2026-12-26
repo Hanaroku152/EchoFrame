@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { fetchFocus, fetchUnfocus } from "@/api/user";
+import { fetchFocus, fetchUnfocus, fetchLogout } from "@/api/user";
 import { ElMessage } from "element-plus";
 import { TIANMU_USER, TIANMU_LOGIN } from "@/lib/config"
 import { hasAuthToken, readStoredUser } from "@/lib/auth"
@@ -23,6 +23,18 @@ export const useUserStore = defineStore("user", {
       this.sessionExpired = false;
       this.user = user;
     },
+    async handleLogout() {
+      const { userId, token } = this.user;
+      try {
+        const res = await fetchLogout(userId, token);
+        if (res.code === 200 && shouldExpireSession(token, this.user.token, readStoredUser().token)) {
+          this.logout();
+          ElMessage.success("退出成功");
+        }
+      } catch (error) {
+        ElMessage.error("退出失败：" + error);
+      }
+    },
     logout() {
       // 退出登录，清除用户信息
       this.sessionExpired = false;
@@ -44,42 +56,42 @@ export const useUserStore = defineStore("user", {
       this.user = readStoredUser(raw);
     },
     async handleFocusAction(userId, creatorId, focusType) {
+      if (![0, 1, 2].includes(focusType) || creatorId == null || userId == null ||
+          String(userId) !== String(this.user.userId) || String(userId) === String(creatorId)) return;
+      const token = this.user.token;
+      if (!token || token !== readStoredUser().token) return;
       try {
-        if (focusType === 0) {
-          const res = await fetchFocus(userId, creatorId);
-          if (res.code === 200) {
-            this.user.follow += 1;
-            ElMessage.success("关注成功");
-            return res
-          }
-        } else {
-          const res = await fetchUnfocus(userId, creatorId);
-          if (res.code === 200) {
-            this.user.follow -= 1;
-            ElMessage.success("已取消关注");
-            return res
-          }
-        }
+        const follow = focusType === 0;
+        const res = await (follow ? fetchFocus : fetchUnfocus)(userId, creatorId, token);
+        const stored = readStoredUser();
+        if (res.code !== 200 || res.data !== true || token !== this.user.token || token !== stored.token) return;
+        this.user.following = Math.max(0, (Number(stored.following) || 0) + (follow ? 1 : -1));
+        localStorage.setItem(TIANMU_USER, JSON.stringify({ ...stored, following: this.user.following }));
+        ElMessage.success(follow ? "关注成功" : "已取消关注");
+        return res;
       } catch (error) {
-        console.log(error);
+        if (token === this.user.token) console.error("关注操作失败", error);
       }
     },
     updateDialogVisible(val) {
       this.dialogVisible = val;
     },
-    updateUserCoin() {
-      this.user.coinCount--
-      localStorage.setItem(TIANMU_USER, JSON.stringify(this.user));
-
+    updateUserCoin(token) {
+      const stored = readStoredUser();
+      if (!token || token !== this.user.token || token !== stored.token) return;
+      this.user.coinCount = Math.max(0, Number(stored.coinCount || 0) - 1);
+      localStorage.setItem(TIANMU_USER, JSON.stringify({ ...stored, coinCount: this.user.coinCount }));
     },
     syncCoinCount(count) {
       if (this.user.coinCount === count) return;
       this.user.coinCount = count;
       localStorage.setItem(TIANMU_USER, JSON.stringify(this.user));
     },
-    updateVideoCount() {
-      this.user.videoCount++
-      localStorage.setItem(TIANMU_USER, JSON.stringify(this.user))
+    updateVideoCount(token) {
+      const stored = readStoredUser();
+      if (!token || token !== this.user.token || token !== stored.token) return;
+      this.user.videoCount = (Number(stored.videoCount) || 0) + 1;
+      localStorage.setItem(TIANMU_USER, JSON.stringify({ ...stored, videoCount: this.user.videoCount }));
     }
   },
 });

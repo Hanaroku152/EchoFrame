@@ -96,7 +96,7 @@
                 </svg>
               </i>
               <ul class="operation-list">
-                <li class="operation-option" @click="deleteComment(item)">
+                <li class="operation-option" @click="$emit('delete-reply', item)">
                   <span class="option-title">删除</span>
                 </li>
               </ul>
@@ -105,18 +105,20 @@
         </div>
       </div>
     </div>
-    <div v-if="visibleReplies.length < subCommentList.length" class="view-more"><button type="button" class="view-more-btn" @click="visibleCount += 10">共 {{ subCommentList.length }} 条回复，{{ visibleCount === 2 ? '点击查看' : '再显示 10 条' }}</button></div>
+    <div v-if="moreReplies || visibleReplies.length < subCommentList.length" class="view-more">
+      <button type="button" class="view-more-btn" :disabled="loading" @click="showMore">
+        {{ loading ? '加载中…' : '查看更多回复' }}
+      </button>
+    </div>
   </div>
 </template>
 
 <script>
 import VAvatar from "../avatar/VAvatar.vue";
 import FeedbackLikeButton from "@/components/Comment/FeedbackLikeButton.vue";
-import { ElMessage, ElMessageBox } from "element-plus";
 import { handleNum, formatStandardDateTime } from "@/lib/utils.js";
 import { useUserStore } from "@/store/user";
 import { mapState } from "pinia";
-import { fetchDeleteComment } from "@/api/video.js";
 
 export default {
   name: "SubComment",
@@ -132,6 +134,8 @@ export default {
         return false;
       },
     },
+    moreReplies: Boolean,
+    loading: Boolean,
     // 子级评论列表数据
     subCommentList: {
       type: Array,
@@ -164,6 +168,13 @@ export default {
     visibleReplies() { return this.subCommentList.slice(0, this.visibleCount); },
   },
   methods: {
+    showMore() {
+      if (this.loading) return;
+      if (this.visibleCount >= this.subCommentList.length) {
+        this.$emit("load-more");
+        this.visibleCount = this.subCommentList.length + 10;
+      } else this.visibleCount += 10;
+    },
     // 计算大于1万的数字
     handleNum(number) {
       return handleNum(number);
@@ -183,35 +194,6 @@ export default {
     // 展开更多子评论
     async getMoreComment() {},
 
-    // 删除子评论
-    async deleteComment(subComment) {
-      ElMessageBox.confirm(
-        "删除评论后，评论下所有回复都会被删除,是否继续?",
-        "提示",
-        {
-          confirmButtonText: "确定",
-          cancelButtonText: "取消",
-          type: "warning",
-        }
-      )
-        .then(async () => {
-          try {
-            const res = await fetchDeleteComment(
-              subComment.commentId,
-              this.$route.params.videoId
-            );
-            if (res.code === 200) {
-              ElMessage.success("删除评论成功");
-              this.$emit("del-subComment", subComment);
-            }
-          } catch (error) {
-            ElMessage.error("删除评论失败：" + error);
-          }
-        })
-        .catch(() => {});
-    },
-
-    // 换页
   },
 };
 </script>

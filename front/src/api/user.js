@@ -43,9 +43,10 @@ export const fetchLoginSms = (data) => {
 }
 
 // 退出登录
-export const fetchLogout = (userId) => {
+export const fetchLogout = (userId, token) => {
     return request({
         url: "/user/logout",
+        authToken: token,
         method: "GET",
         params: {
             userId
@@ -54,9 +55,10 @@ export const fetchLogout = (userId) => {
 }
 
 // 关注，userId:用户id，creatorId:被关注用户id
-export const fetchFocus = (userId = '', creatorId) => {
+export const fetchFocus = (userId = '', creatorId, token) => {
     return request({
         url: "/user/follow",
+        authToken: token,
         method: "POST",
         data: {
             userId,
@@ -66,9 +68,10 @@ export const fetchFocus = (userId = '', creatorId) => {
 }
 
 // 取消关注，userId:用户id，creatorId:被关注用户id
-export const fetchUnfocus = (userId, creatorId) => {
+export const fetchUnfocus = (userId, creatorId, token) => {
     return request({
         url: "/user/chanel/follow",
+        authToken: token,
         method: "POST",
         data: {
             userId,
@@ -100,9 +103,10 @@ export const fetchFansList = (userId) => {
 }
 
 // 获取用户信息
-export const fetchUserInfo = (userId = '', creatorId) => {
+export const fetchUserInfo = (userId = '', creatorId, signal) => {
     return request({
         url: "/user/info",
+        signal,
         method: "POST",
         data: {
             userId, creatorId
@@ -110,22 +114,12 @@ export const fetchUserInfo = (userId = '', creatorId) => {
     })
 }
 
-// 全局搜索
-export const fetchSearch = (keyword) => {
-    return request({
-        url: "/searchAll",
-        method: "GET",
-        params: {
-            keyword
-        }
-    })
-}
-
 // 搜索用户
-export const fetchSearchUser = (keyword) => {
+export const fetchSearchUser = (keyword, signal) => {
     return request({
         url: "/search/user",
         method: "GET",
+        signal,
         params: {
             keyword
         }
@@ -133,10 +127,11 @@ export const fetchSearchUser = (keyword) => {
 }
 
 // 搜索视频
-export const fetchSearchVideo = (keyword) => {
+export const fetchSearchVideo = (keyword, signal) => {
     return request({
         url: "/search/video",
         method: "GET",
+        signal,
         params: {
             keyword
         }

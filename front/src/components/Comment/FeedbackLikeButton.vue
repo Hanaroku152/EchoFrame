@@ -1,18 +1,20 @@
 <script setup>
+/* global defineProps */
 import { ref, watch, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/store/user'
 import request from '@/lib/request'
+import { loadReaction } from '@/lib/feedback-reactions.mjs'
 const props = defineProps({ itemId: { type: [String, Number], required: true }, source: { type: String, default: 'COMMENT' } })
 const users = useUserStore(), likes = ref(null), liked = ref(false), busy = ref(false)
 let controller, generation = 0
-watch(() => [String(props.itemId), props.source, users.user.userId, users.isLogin], async () => {
+watch(() => [String(props.itemId), props.source, users.user.userId, users.user.token, users.isLogin], async () => {
   controller?.abort(); controller = new AbortController(); const version = ++generation
   likes.value = null; liked.value = false; busy.value = users.isLogin
   if (!users.isLogin) return
   try {
-    const value = await request({ url: '/feedback/reactions', params: { source: props.source, itemId: String(props.itemId) }, signal: controller.signal })
-    if (version === generation) { likes.value = value.data.likes; liked.value = value.data.liked }
+    const state = await loadReaction(request, props.source, props.itemId, users.user.token, controller.signal)
+    if (state && version === generation) { likes.value = state.likes; liked.value = state.liked }
   } catch { /* Older deployments can omit reactions; do not display a fabricated count. */ }
   finally { if (version === generation) busy.value = false }
 }, { immediate: true })
@@ -21,7 +23,7 @@ async function toggle() {
   if (busy.value) return
   const version = generation; busy.value = true
   try {
-    const value = await request({ url: '/feedback/reactions', method: 'PUT', data: { source: props.source, itemId: String(props.itemId), liked: !liked.value }, signal: controller.signal })
+    const value = await request({ url: '/feedback/reactions', method: 'PUT', authToken: users.user.token, data: { source: props.source, itemId: String(props.itemId), liked: !liked.value }, signal: controller.signal })
     if (version === generation) { likes.value = value.data.likes; liked.value = value.data.liked }
   } catch (error) { if (version === generation) ElMessage.error(typeof error === 'string' ? error : '点赞未完成，请重试') }
   finally { if (version === generation) busy.value = false }

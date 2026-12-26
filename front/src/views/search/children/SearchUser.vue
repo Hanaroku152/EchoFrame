@@ -43,26 +43,11 @@
                       : "这个人很懒，什么也没有写"
                   }}</span>
                 </p>
-                <!-- <div class="card-buttom">
-                <button class="not-follow" v-if="true">+ 关注</button>
-                <button class="following" v-else>已关注</button>
-              </div> -->
               </div>
             </div>
           </div>
         </template>
       </div>
-      <!-- <div class="search-bottom flex_center">
-                <el-pagination
-                    background
-                    layout="prev, pager, next"
-                    :total="this.$store.state.matchingCount[1]"
-                    :page-size="30"
-                    :pager-count="7"
-                    :current-page="page"
-                    @current-change="pageChange"
-                ></el-pagination>
-            </div> -->
     </div>
   </div>
 </template>
@@ -71,44 +56,19 @@
 import VAvatar from "@/components/avatar/VAvatar.vue";
 import { handleNum, highlightKeyword } from "@/lib/utils.js";
 import { fetchSearchUser } from "@/api/user";
+import { useSearchResults } from "@/composables/useSearchResults.mjs";
 
 export default {
   name: "SearchUser",
   components: {
     VAvatar,
   },
-  data() {
-    return {
-      page: 1, // 当前页码
-      userList: [], // 查询到的相关视频
-      loading: true, // 正在查询中
-    };
-  },
-  props: {
-    // 从路由参数获取的关键词
-    keyword: String,
+  props: { keyword: String },
+  setup(props) {
+    const { results, loading } = useSearchResults(() => props.keyword, fetchSearchUser);
+    return { userList: results, loading };
   },
   methods: {
-    // 查询相关视频
-    async searchUsers() {
-      try {
-        this.userList = [];
-        this.loading = true;
-        const res = await fetchSearchUser(this.keyword);
-        if (res.code !== 200) return;
-        this.userList = res.data;
-        this.loading = false;
-      } catch (error) {
-        console.log("查询相关用户出错：" + error);
-      }
-    },
-
-    // 换页
-    pageChange(page) {
-      this.page = page;
-      this.searchUsers();
-    },
-
     // 处理大于一万的数字
     handleNum(number) {
       return handleNum(number);
@@ -116,19 +76,6 @@ export default {
     // 高亮关键词
     highlightKeyword(text) {
       return highlightKeyword(this.keyword, text);
-    },
-  },
-  created() {
-    if (this.keyword) {
-      this.searchUsers();
-    }
-  },
-  watch: {
-    keyword(curr) {
-      if (curr) {
-        this.page = 1;
-        this.searchUsers();
-      }
     },
   },
 };
@@ -213,48 +160,5 @@ export default {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-.card-buttom button {
-  height: 32px;
-  padding: 0;
-  width: 100px;
-  border-radius: 6px;
-  font-size: 14px;
-  line-height: 1;
-  white-space: nowrap;
-  -webkit-user-select: none;
-  -moz-user-select: none;
-  -ms-user-select: none;
-  user-select: none;
-  cursor: pointer;
-  -webkit-transition-duration: 0.2s;
-  transition-duration: 0.2s;
-}
-
-.not-follow {
-  color: #fff;
-  background: var(--main-color);
-  border: 1px solid var(--main-color);
-}
-
-.not-follow:hover {
-  color: #fff;
-  background: var(--v_brand_blue_hover);
-  border: 1px solid var(--v_brand_blue_hover);
-}
-
-.following {
-  color: var(--text2);
-  background: var(--graph_bg_regular);
-  border: none;
-}
-
-.following:hover {
-  background: var(--graph_bg_thick);
-}
-
-.search-bottom {
-  margin: 50px 0 20px;
 }
 </style>

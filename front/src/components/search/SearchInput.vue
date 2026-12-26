@@ -90,7 +90,7 @@ export default {
       // 是否正在输入，控制气泡框显隐
       isActive: false,
       // 输入内容
-      input: "",
+      input: this.keyword,
     };
   },
   props: {
@@ -114,24 +114,13 @@ export default {
     // 前往搜索的回调
     goSearch() {
       this.searchPopHide();
-      let input = this.input.trim();
-
-      if (input === "") {
-        // 输入空白符跳转搜索首页
-        this.$router.push("/search");
-      } else {
-        // 否则就跳搜索详情页
-        if (this.$route.path.startsWith("/search/user")) {
-          this.$router.push(`/search/user?keyword=${input}`);
-        } else {
-          this.$router.push(`/search/video?keyword=${input}`);
-        }
-      }
-
+      const input = this.input.trim();
       if (!input) {
+        this.$router.push("/search");
         return;
       }
-      // 把关键词加入搜索历史中
+      const path = this.$route.path.startsWith("/search/user") ? "/search/user" : "/search/video";
+      this.$router.push({ path, query: { keyword: input } });
       this.addHistory(input);
     },
 
@@ -162,7 +151,11 @@ export default {
   mounted() {
     // 页面渲染后创建点击事件的监听器
     window.addEventListener("click", this.handleOutsideClick);
-    this.input = this.keyword;
+  },
+  watch: {
+    keyword(value) {
+      this.input = value;
+    },
   },
   beforeUnmount() {
     // 页面结束渲染前销毁事件的监听器

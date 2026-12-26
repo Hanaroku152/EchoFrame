@@ -265,7 +265,13 @@
           <!-- 投稿按钮 -->
           <div class="form-item submit">
             <div class="submit-container">
-              <span class="submit-add" @click="submit">立即投稿</span>
+              <button type="button" class="submit-add" :disabled="submitting" @click="submit">
+                {{ submitting ? "投稿中…" : submissionId ? "重试投稿" : "立即投稿" }}
+              </button>
+              <template v-if="submissionId && !submitting">
+                <el-button text @click="submitNew">另发新稿</el-button>
+                <p>上次投稿结果未确认。请用相同的内容和封面重试，或先在稿件管理中核对。</p>
+              </template>
             </div>
           </div>
         </div>
@@ -275,14 +281,40 @@
 </template>
 
 <script>
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import SparkMD5 from "spark-md5";
 import TagInput from "@/components/tagInput/TagInput.vue";
 import { uploadApi, submitFile } from "@/api/platform";
 import { uploadVideo } from '@/lib/upload-video.mjs';
+import { generateUUID } from "@/lib/utils";
 import { mapState, mapActions } from "pinia";
 import { useUserStore } from "@/store/user";
 import { useVideoStore } from "@/store/video";
+
+// Serialize only the shared ID changes, never the upload or the HTTP request.
+function withSubmissionLock(key, action) {
+  if (navigator.locks?.request) return navigator.locks.request(key, action);
+  // A readwrite transaction serializes the synchronous localStorage change across tabs.
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') return reject(new Error('无法安全同步投稿记录，请使用支持本地存储的浏览器'));
+    const open = indexedDB.open('tianmu-submissions', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('locks');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      try {
+        const tx = db.transaction('locks', 'readwrite');
+        let result;
+        tx.objectStore('locks').get(key).onsuccess = () => {
+          try { result = action(); } catch (error) { reject(error); }
+        };
+        tx.oncomplete = () => resolve(result);
+        tx.onabort = () => reject(tx.error);
+      } catch (error) { reject(error); }
+      finally { db.close(); }
+    };
+  });
+}
 
 export default {
   name: "VideoUpload",
@@ -294,6 +326,8 @@ export default {
   data() {
     return {
       uploadActive: false,
+      submitting: false,
+      submissionId: null,
       uploadController: null,
       selectedVideo: null, // 选择的视频文件
       fileHash: null, // 当前视频文件的hash值
@@ -308,7 +342,7 @@ export default {
         title: "", // 视频标题
         type: 1, // 投稿类型 1自制 2转载
         duration: 0, // 视频时长
-        categoryId: 1, // 视频分类
+        categoryId: null, // 视频分类
         tags: [], // 视频标签
         description: "", // 视频描述
       },
@@ -364,8 +398,7 @@ export default {
     this.getCategoryList();
   },
   beforeUnmount() {
-    this.uploadController?.abort();
-    if (this.videoURL) URL.revokeObjectURL(this.videoURL);
+    this.init();
   },
   computed: {
     ...mapState(useUserStore, ["user", "isLogin"]),
@@ -380,6 +413,8 @@ export default {
       this.uploadController?.abort();
       this.uploadController = null;
       this.uploadActive = false;
+      this.submitting = false;
+      this.submissionId = null;
       if (this.videoURL) URL.revokeObjectURL(this.videoURL);
       this.selectedVideo = null;
       this.fileHash = null;
@@ -393,7 +428,7 @@ export default {
         title: "",
         type: 1,
         duration: 0,
-        categoryId: 1,
+        categoryId: this.categoryList?.[0]?.categoryId ?? null,
         tags: [],
         description: "",
       };
@@ -490,7 +525,14 @@ export default {
       try {
         const url = await uploadVideo(this.selectedVideo, this.fileHash, uploadApi, controller.signal,
           progress => { this.uploadProgress = progress; });
-        if (!controller.signal.aborted) this.videoForm.fileUrl = url;
+        if (!controller.signal.aborted) {
+          this.videoForm.fileUrl = url;
+          try {
+            this.submissionId = localStorage.getItem(this.submissionKey());
+          } catch {
+            ElMessage.warning("无法读取上次投稿记录，请启用浏览器本地存储后重试");
+          }
+        }
       } catch (error) {
         if (!controller.signal.aborted) {
           this.isFailed = true;
@@ -505,13 +547,11 @@ export default {
     handleFileChange(file) {
       const isJPGAndPNG =
         file.raw.type === "image/jpeg" || file.raw.type === "image/png";
-      const isLt3M = file.size / 1024 / 1024 < 3;
-
       if (!isJPGAndPNG) {
         return ElMessage.error("上传图片只能是 JPG或PNG 格式!");
       }
-      if (!isLt3M) {
-        return ElMessage.error("上传图片大小不能超过 3MB!");
+      if (!file.size || file.size > 1024 * 1024) {
+        return ElMessage.error("封面不能为空，且不能超过 1MB");
       }
       this.videoCover = file.url;
       this.videoForm.file = file.raw;
@@ -521,8 +561,22 @@ export default {
     handleSendTag(tagName) {
       this.sendTag = tagName;
     },
-    async submit() {
-      if (!this.videoForm.fileUrl) {
+    submissionKey() {
+      return `TIANMU_SUBMISSION:${this.user.userId}:${this.fileHash}`;
+    },
+    async submitNew() {
+      const form = this.videoForm;
+      try {
+        await ElMessageBox.confirm("上次投稿可能已经成功。另发新稿会创建独立稿件，确定继续吗？", "另发新稿",
+          { confirmButtonText: "另发新稿", cancelButtonText: "取消", type: "warning" });
+      } catch {
+        return;
+      }
+      if (this.videoForm === form) return this.submit(true);
+    },
+    async submit(newPost = false) {
+      if (this.submitting) return;
+      if (!this.videoForm.fileUrl || !this.fileHash) {
         ElMessage.warning("视频还没有上传完成");
         return;
       }
@@ -534,33 +588,65 @@ export default {
         ElMessage.warning("写个标题再上传吧");
         return;
       }
-      if (this.videoForm.tags.length === 0) {
+      if (!Number.isFinite(this.videoForm.duration) || this.videoForm.duration <= 0) {
+        ElMessage.warning("未读取到有效视频时长，请稍后重试或重新选择视频");
+        return;
+      }
+      if (this.videoForm.categoryId == null) {
+        ElMessage.warning("请先选择视频分类");
+        return;
+      }
+      if (!this.videoForm.tags.length || this.videoForm.tags.some(tag => typeof tag !== "string" || !tag.trim())) {
         ElMessage.warning("至少选一个标签哦");
         return;
       }
+      const key = this.submissionKey();
+      const form = this.videoForm;
+      const token = this.user.token;
+      const userId = this.user.userId;
+      const current = () => this.videoForm === form && this.user.token === token && this.user.userId === userId;
+      this.submitting = true;
       try {
         const formData = new FormData();
-        formData.append("fileUrl", this.videoForm.fileUrl);
-        formData.append("userId", this.user.userId);
-        formData.append("file", this.videoForm.file);
-        formData.append("title", this.videoForm.title);
-        formData.append("type", this.videoForm.type);
-        formData.append("duration", this.videoForm.duration);
-        formData.append("categoryId", this.videoForm.categoryId);
-        formData.append("tags", JSON.stringify(this.videoForm.tags));
-        formData.append("description", this.videoForm.description);
+        formData.append("userId", userId);
+        for (const field of ["fileUrl", "file", "title", "type", "duration", "categoryId", "description"]) {
+          formData.append(field, form[field]);
+        }
+        formData.append("tags", JSON.stringify(form.tags));
+        const submissionId = await withSubmissionLock(key, () => {
+          if (!current()) return;
+          const saved = this.submissionId || localStorage.getItem(key);
+          if (newPost !== true && saved) return saved;
+          const id = generateUUID();
+          localStorage.setItem(key, id);
+          return id;
+        });
+        if (!submissionId || !current()) return;
+        this.submissionId = submissionId;
+        formData.append("submissionId", submissionId);
         // 请求投稿接口
-        const res = await submitFile(formData);
-        if (res.code === 200) {
-          // 更新用户投稿数
-          this.updateVideoCount();
+        const res = await submitFile(formData, token);
+        if (current() && res.code === 200 && res.data === true) {
+          try {
+            await withSubmissionLock(key, () => {
+              if (!current() || localStorage.getItem(key) !== submissionId) return;
+              localStorage.removeItem(key);
+              this.updateVideoCount(token);
+            });
+          } catch {
+            if (current()) ElMessage.warning("稿件已保存，本地记录更新失败，请到稿件管理核对");
+          }
+          if (!current()) return;
           ElMessage.success("投稿成功");
           // 投稿成功显示导航切换栏
           this.$emit("changeNavBarShow", true);
           this.init();
         }
       } catch (error) {
-        ElMessage.error("投稿失败:" + error);
+        if (current()) ElMessage.error(error?.name === "QuotaExceededError" || error?.name === "SecurityError"
+          ? "无法保存投稿记录，请检查浏览器本地存储后重试" : "投稿失败:" + error);
+      } finally {
+        if (this.videoForm === form) this.submitting = false;
       }
     },
   },
@@ -568,8 +654,8 @@ export default {
     'user.userId'() { this.init(); },
     isLogin(value) { if (!value) this.init(); },
     categoryList(val) {
-      if (val && val.length > 0) {
-        this.videoForm.categoryId = val[0].id;
+      if (!val.some(item => item.categoryId === this.videoForm.categoryId)) {
+        this.videoForm.categoryId = val[0]?.categoryId ?? null;
       }
     },
   },
@@ -1141,13 +1227,20 @@ export default {
 }
 
 .submit-add {
+  border: 0;
+  padding: 0;
   margin-left: 16px;
   line-height: 40px;
   color: #fff;
   background-color: var(--brand_blue);
 }
 
-.submit-add:hover {
+.submit-add:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.submit-add:enabled:hover {
   background-color: var(--v_brand_blue_hover);
 }
 

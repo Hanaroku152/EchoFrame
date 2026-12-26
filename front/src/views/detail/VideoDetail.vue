@@ -28,9 +28,12 @@
           </div>
         </div>
         <!-- 播放器组件 -->
-        <Artplayer @playback-position="updateAssistantPlayback" @watch-progress="recordWatchProgress"
+        <div v-if="detailError" role="alert">视频加载失败或已下架
+          <button type="button" @click="getVideoDetail">重新加载</button>
+        </div>
+        <Artplayer :key="videoDetail.videoId" @playback-position="updateAssistantPlayback" @watch-progress="recordWatchProgress"
           ref="artplayerRef"
-          v-if="videoDetail.fileUrl"
+          v-if="currentVideo && videoDetail.fileUrl"
           :videoUrl="mediaVideoUrl(videoDetail.fileUrl)"
           :poster="mediaUrl(videoDetail.coverUrl, 960)"
           :videoId="videoDetail.videoId"
@@ -42,7 +45,9 @@
         />
         <!-- <div style="height: 424px; width: 672px; background: black"></div> -->
         <!-- 三连转发 -->
-        <div class="video-toolbar-container">
+        <button v-if="currentVideo && interactionError" type="button" @click="refreshInteractions">重新加载互动状态</button>
+        <div class="video-toolbar-container" :style="{ visibility: currentVideo ? 'visible' : 'hidden' }"
+          :inert="!currentVideo || interactionBusy || interactionError">
           <!-- 左边的互动操作——点赞、不喜欢、投币、收藏、分享 -->
           <div class="video-toolbar-left">
             <!-- 点赞 -->
@@ -54,8 +59,11 @@
                 :aria-label="`点赞 ${fullInteractionCount(likeCount)} 次`"
                 :title="`点赞 ${fullInteractionCount(likeCount)} 次，长按一键三连`"
                 @keydown.enter.prevent="handleGood" @keydown.space.prevent="handleGood"
-                @mousedown="startLongPress('like')"
-                @mouseup="endLongPress('like')"
+                @pointerdown="startLongPress"
+                @pointermove="checkPress"
+                @pointerup="endLongPress"
+                @pointercancel="resetPress"
+                @lostpointercapture="resetPress"
               >
                 <i class="iconfont icon-dianzan btn" ref="likeBtn">
                   <canvas class="progress-ring" ref="likeProgress"></canvas>
@@ -132,14 +140,14 @@
             </div>
           </div>
           <!-- 分类、标签 -->
-          <div class="video-tag-container" v-if="videoDetail.tags">
+          <div class="video-tag-container" v-if="videoTags.length">
             <div
               class="tag-container"
-              v-for="(item, index) in JSON.parse(videoDetail.tags)"
+              v-for="(item, index) in videoTags"
               :key="index"
             >
               <a
-                :href="$router.resolve(`/search/video?keyword=${item}`).href"
+                :href="$router.resolve({ path: '/search/video', query: { keyword: item } }).href"
                 target="_blank"
                 class="tag-link"
                 >{{ item }}</a
@@ -148,6 +156,8 @@
           </div>
           <!-- 评论 -->
           <CommentIndex
+            v-if="currentVideo"
+            :key="$route.params.videoId + '/' + commentSession"
             :commentCount="commentCount"
             :authorUid="videoDetail.userId"
             :addOneComment="addOneComment"
@@ -201,10 +211,11 @@
                 <!-- 关注状态 -->
                 <div
                   class="up-info__btn-panel"
-                  v-if="videoUserInfo.userId != null && String(videoUserInfo.userId) !== String(user.userId)"
+                  v-if="focusText"
                 >
                   <button
                     class="default-btn follow-btn"
+                    :disabled="followingPending"
                     :class="
                       videoUserInfo.follow === 1 || videoUserInfo.follow === 2
                         ? 'following'
@@ -278,7 +289,8 @@ import { ElMessage } from "element-plus";
 import { getDanmuWSUrl } from "@/lib/config";
 import { danmakuMessage } from "@/lib/danmaku-message.mjs";
 import { danmakuItems, splitDanmaku } from "@/lib/danmaku-batch.mjs";
-import { fetchUserInfo } from "@/api/user";
+import { useCreatorProfile } from "@/composables/useCreatorProfile";
+import { useRoute } from "vue-router";
 
 import {
   fetchVideoDetail,
@@ -292,7 +304,7 @@ import {
   fetchTripleVideo,
   fetchDelDanmu,
 } from "@/api/video";
-import { toRaw, markRaw } from "vue";
+import { computed, ref, toRaw, markRaw } from "vue";
 import { createDanmakuHistoryLoader } from "@/lib/danmaku-history.mjs";
 import EchoMark from "@/components/agent/EchoMark.vue";
 import { useAssistantStore } from '@/store/assistant';
@@ -312,15 +324,29 @@ export default {
     DanmuBox,
     VideoSmallCard,
   },
+  setup() {
+    const route = useRoute();
+    const videoDetail = ref({});
+    const currentVideo = computed(() => videoDetail.value.videoId != null &&
+      String(videoDetail.value.videoId) === String(route.params.videoId));
+    const { userInfo: videoUserInfo, ...follow } = useCreatorProfile(
+      () => currentVideo.value ? videoDetail.value.userId : null
+    );
+    return { videoDetail, currentVideo, videoUserInfo, ...follow };
+  },
   data() {
     return {
       pages: process.env.VUE_APP_PAGES === 'true',
       socket: null,
-      videoDetail: {}, //视频详细信息
       commentCount: 0, //评论数
       historyRecorder: createHistoryRecorder((video, seconds, owner) => request({ authUserId: owner, url: `/history/${video}`, method: "PUT", data: { seconds } })),
       connectionTimer: null,
       disposed: false,
+      detailError: false,
+      interactionBusy: false,
+      interactionError: false,
+      interactionVersion: 0,
+      commentSession: 0,
       historyLoader: null,
       historyErrorShown: false,
       danmuList: [], //弹幕数据
@@ -347,15 +373,14 @@ export default {
       descTooLong: false, // 简介太长需要展开
       sortType: 0, // 排序方式 0默认时间升序 1时间降序 2内容升序 3内容降序
 
-      videoUserInfo: {}, //视频用户信息
       // 三连动画变量开始
-      isLongPress: false, // 是否长按
+      pressPointer: null,
+      isLongPress: false,
       buttons: {
         like: {
           element: null,
           canvas: null,
           progress: 0,
-          active: false,
         },
         collect: {
           element: null,
@@ -398,6 +423,9 @@ export default {
   },
   beforeUnmount() {
     this.disposed = true;
+    window.removeEventListener("blur", this.resetPress);
+    window.removeEventListener("resize", this.resizeCanvases);
+    this.resetPress();
     clearTimeout(this.connectionTimer);
     this.historyLoader?.stop();
     document.removeEventListener('pointerdown', this.dismissAuthorSource);
@@ -406,6 +434,14 @@ export default {
     this.closeWebSocket();
   },
   computed: {
+    videoTags() {
+      try {
+        const tags = JSON.parse(this.videoDetail.tags || "[]");
+        return Array.isArray(tags) ? tags.filter(tag => typeof tag === "string" && tag.trim()) : [];
+      } catch {
+        return []; // 兼容历史稿件中无法解析的标签
+      }
+    },
     playbackLabel() {
       const page = useAssistantStore().page;
       if (page?.videoId !== String(this.videoDetail.videoId) || page.playbackMs == null) return "";
@@ -418,18 +454,8 @@ export default {
     authorSignature() { return this.isSourceProfile ? '暂无个性签名' : this.authorDescription || '暂无个性签名'; },
     ...mapState(useUserStore, ["user", "isLogin"]),
     isVideoAuthor() {
-      return this.isLogin && this.user.userId != null && this.videoDetail.userId != null
-        && String(this.videoDetail.videoId) === String(this.$route.params.videoId)
+      return this.currentVideo && this.isLogin && this.user.userId != null && this.videoDetail.userId != null
         && String(this.user.userId) === String(this.videoDetail.userId);
-    },
-    focusText() {
-      if (this.videoUserInfo.follow === 2) {
-        return "已互粉";
-      }
-      if (this.videoUserInfo.follow === 1) {
-        return "已关注";
-      }
-      return "+ 关注";
     },
   },
   watch: {
@@ -438,12 +464,22 @@ export default {
       const player = this.$refs.artplayerRef?.instance;
       if (player && Number.isFinite(request.seconds) && request.seconds >= 0 && request.seconds < player.duration) player.seek = request.seconds;
     },
-    async "$route.params.videoId"(value, previous) {
+    "$route.params.videoId"(value, previous) {
       if (value === previous || !value) return;
-      await this.closeWebSocket();
-      if (String(this.$route.params.videoId) !== String(value) || this.disposed) return;
+      this.closeWebSocket();
+      this.videoDetail = {};
+      this.recmVideoList = [];
+      this.seekTimePoint = Math.max(0, Number(this.$route.query.t) || 0);
+      this.showAllDesc = false;
       this.getVideoDetail();
       this.connectWebSocket();
+    },
+    "user.token"() {
+      this.commentSession++;
+      this.closeWebSocket();
+      if (this.disposed || !this.$route.params.videoId) return;
+      this.connectWebSocket();
+      if (this.currentVideo) this.refreshInteractions();
     },
     videoDetail: {
       deep: true,
@@ -470,7 +506,7 @@ export default {
     compactInteractionCount,
     fullInteractionCount,
     recordWatchProgress(milliseconds) {
-      if (this.isLogin) this.historyRecorder(this.user.userId, this.$route.params.videoId, milliseconds / 1000);
+      if (this.currentVideo && this.isLogin) this.historyRecorder(this.user.userId, this.videoDetail.videoId, milliseconds / 1000);
     },
     updateAssistantPlayback(milliseconds) {
       this.historyLoader?.ensure(milliseconds / 1000);
@@ -486,13 +522,15 @@ export default {
       }
     },
     ...mapActions(useUserStore, [
-      "logout",
+      "expireSession",
       "updateDialogVisible",
-      "handleFocusAction",
       "updateUserCoin",
     ]),
     // 获取视频详细信息
     async getVideoDetail() {
+      this.detailError = false;
+      this.resetInteractions();
+      const token = this.user.token;
       this.historyLoader?.stop();
       this.danmuList = [];
       const videoId = String(this.$route.params.videoId);
@@ -511,7 +549,7 @@ export default {
           this.user.userId,
           this.$route.params.videoId, false
         );
-        if (history !== this.historyLoader || String(this.$route.params.videoId) !== videoId) return;
+        if (this.disposed || history !== this.historyLoader || String(this.$route.params.videoId) !== videoId) return;
         if (res.code === 200) {
           this.videoDetail = res.data.videoDetailsResponse;
           this.commentCount = res.data.videoDetailsResponse.commentCount;
@@ -519,28 +557,20 @@ export default {
           this.coinCount = res.data.videoDetailsResponse.coinCount;
           this.favoriteCount = res.data.videoDetailsResponse.favoriteCount;
           this.historyLoader.ensure(Math.max(0, Number(this.$route.query.t) || 0));
-          this.isLike = res.data.tripleActionResponse.likeId ? true : false;
-          this.isCoin = res.data.tripleActionResponse.coin;
-          this.isFavorite = res.data.tripleActionResponse.favoriteId
-            ? true
-            : false;
-          this.likeId = res.data.tripleActionResponse.likeId;
-          this.favoriteId = res.data.tripleActionResponse.favoriteId;
-
+          if (token === this.user.token) this.setInteractions(res.data.tripleActionResponse);
+          else this.refreshInteractions();
           this.loadRecommendations(res.data.videoRecommendListResponse, this.$route.params.videoId);
           // 判断简介是否太长，如果太长则显示展开按钮
           this.isDescTooLong();
-
-          // 获取视频用户信息，主要是获取关注状态
-          this.getVideoUserInfo();
         } else {
+          this.detailError = true;
+        }
+      } catch {
+        if (!this.disposed && history === this.historyLoader && String(this.$route.params.videoId) === videoId) {
+          this.detailError = true;
           this.recommendLoading = false;
           this.recommendError = true;
         }
-      } catch (error) {
-        this.recommendLoading = false;
-        this.recommendError = true;
-        console.log("获取视频详情失败", error);
       }
     },
     async loadRecommendations(related, currentId) {
@@ -572,19 +602,6 @@ export default {
       }
       this.recommendLoading = false;
     },
-    async getVideoUserInfo() {
-      try {
-        const res = await fetchUserInfo(
-          this.user.userId,
-          this.videoDetail.userId
-        );
-        if (res.code === 200) {
-          this.videoUserInfo = res.data;
-        }
-      } catch (error) {
-        ElMessage.error(error);
-      }
-    },
     addOneComment() {
       this.commentCount++;
     },
@@ -598,9 +615,10 @@ export default {
       this.socket = new WebSocket(socketUrl);
       this.socket.onopen = this.handleWSOpen;
       const active = this.socket;
+      const token = this.user.token;
       const videoId = String(this.$route.params.videoId);
       this.socket.onmessage = event => {
-        if (this.socket === active && String(this.$route.params.videoId) === videoId && !this.disposed) this.handleWSMessage(event);
+        if (this.socket === active && String(this.$route.params.videoId) === videoId && !this.disposed) this.handleWSMessage(event, active, token);
       };
       this.socket.onerror = this.handleWSError;
       this.socket.onclose = this.handleWSClose;
@@ -613,8 +631,9 @@ export default {
     handleWSOpen() {
       console.log("WebSocket 连接成功");
     },
-    handleWSMessage(event) {
+    handleWSMessage(event, socket, token) {
       this.$nextTick(() => {
+        if (this.disposed || socket !== this.socket || token !== this.user.token) return;
         const msgData = JSON.parse(event.data);
         console.log("收到消息:", msgData);
         switch (msgData.type) {
@@ -641,7 +660,7 @@ export default {
             // websocket消息类型为3时，表示是未登录发送弹幕
             ElMessage.warning("请先登录再发送弹幕");
             // 退出登录，清除登录信息
-            this.logout();
+            this.expireSession(token);
             break;
           case 4:
             ElMessage.warning(msgData.data || '弹幕发送失败，请稍后重试');
@@ -658,6 +677,7 @@ export default {
     },
     // 发弹幕
     sendDanmu(danmu) {
+      if (!this.currentVideo) return;
       if (this.pages) return ElMessage.info('体验版仅播放示例弹幕，不会公开发送。');
       this.isSelfDanmu = false;
       if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
@@ -705,152 +725,84 @@ export default {
     formatStandardDateTime(createTime) {
       return formatStandardDateTime(createTime);
     },
-    // 点赞或取消点赞视频
-    async handleGood() {
+    setInteractions({ likeId, favoriteId, coin }) {
+      this.likeId = likeId;
+      this.favoriteId = favoriteId;
+      this.isLike = !!likeId;
+      this.isFavorite = !!favoriteId;
+      this.isCoin = !!coin;
+    },
+    resetInteractions() {
+      this.resetPress();
+      this.interactionVersion++;
+      this.interactionBusy = false;
+      this.interactionError = false;
+      this.setInteractions({});
+    },
+    async refreshInteractions() {
+      this.resetInteractions();
+      if (!this.isLogin) return;
+      const version = this.interactionVersion;
+      this.interactionBusy = true;
       try {
-        if (this.isLogin) {
-          // 判断是否已经点赞，没有则点赞，有则取消点赞
-          if (!this.isLike) {
-            const res = await fetchLikeVideo(
-              this.user.userId,
-              this.videoDetail.videoId
-            );
-            if (res.code === 200) {
-              ElMessage.success("点赞成功");
-              this.likeId = res.data; //存储点赞id，用于取消点赞
-              this.likeCount++;
-              this.isLike = true;
-            }
-          } else {
-            const res = await fetchLikeVideoCancel(
-              this.likeId,
-              this.videoDetail.videoId
-            );
-            if (res.code === 200) {
-              ElMessage.success("取消点赞成功");
-              this.likeCount--;
-              this.isLike = false;
-            }
-          }
-        } else {
-          ElMessage.warning("请先登录");
-        }
-      } catch (error) {
-        ElMessage.warning("点赞失败：" + error);
+        const res = await request({ url: '/video/interactions', method: 'GET',
+          params: { videoId: this.videoDetail.videoId }, authToken: this.user.token });
+        if (version === this.interactionVersion && this.currentVideo) this.setInteractions(res.data);
+      } catch {
+        if (!this.disposed && version === this.interactionVersion) this.interactionError = true;
+      } finally {
+        if (version === this.interactionVersion) this.interactionBusy = false;
       }
     },
-    // 收藏或取消收藏视频
-    async handleCollect() {
+    handleGood() { return this.interact("like"); },
+    handleCollect() { return this.interact("favorite"); },
+    handleCoin() { return this.interact("coin"); },
+    handleTriple() { return this.interact("triple"); },
+    async interact(kind) {
+      if (this.disposed || !this.currentVideo || this.interactionBusy || this.interactionError) return;
+      if (!this.isLogin) return ElMessage.warning("请先登录");
+      if (kind === "coin" && this.isCoin) return ElMessage.info("对本稿件的投币数已经用完了");
+      if (kind === "coin" && this.user.coinCount < 1) return ElMessage.warning("硬币不足");
+      const { userId, token } = this.user;
+      const { videoId } = this.videoDetail;
+      const version = this.interactionVersion;
+      const current = () => !this.disposed && this.currentVideo && this.interactionVersion === version &&
+        this.videoDetail.videoId === videoId && this.user.userId === userId && this.user.token === token;
+      this.interactionBusy = true;
       try {
-        if (this.isLogin) {
-          // 判断是否已经收藏，没有则收藏，有则取消收藏
-          if (!this.isFavorite) {
-            const res = await fetchCollectVideo(
-              this.user.userId,
-              this.videoDetail.videoId
-            );
-            if (res.code === 200) {
-              ElMessage.success("收藏成功");
-              this.favoriteId = res.data; //存储收藏id，用于取消收藏
-              this.favoriteCount++;
-              this.isFavorite = true;
-            }
-          } else {
-            const res = await fetchCollectVideoCancel(
-              this.favoriteId,
-              this.videoDetail.videoId
-            );
-            if (res.code === 200) {
-              ElMessage.success("取消收藏成功");
-              this.favoriteCount--;
-              this.isFavorite = false;
-            }
-          }
-        } else {
-          ElMessage.warning("请先登录");
+        const [send, id, label] = {
+          like: this.isLike ? [fetchLikeVideoCancel, this.likeId, "取消点赞"] : [fetchLikeVideo, userId, "点赞"],
+          favorite: this.isFavorite ? [fetchCollectVideoCancel, this.favoriteId, "取消收藏"] : [fetchCollectVideo, userId, "收藏"],
+          coin: [fetchCoinVideo, userId, "投币"],
+          triple: [fetchTripleVideo, userId, "一键三连"],
+        }[kind];
+        const res = await send(id, videoId, token);
+        if (res.code !== 200) return;
+        const triple = kind === "triple";
+        const spent = kind === "coin" || (triple && res.data.coin);
+        // A confirmed debit belongs to the session even after leaving this video.
+        if (spent && this.user.userId === userId) this.updateUserCoin(token);
+        if (!current()) return;
+        if (kind === "like" || (triple && res.data.likeId)) {
+          this.likeCount += this.isLike ? (triple ? 0 : -1) : 1;
+          this.isLike = triple || !this.isLike;
+          this.likeId = this.isLike ? (triple ? res.data.likeId : res.data) : null;
         }
+        if (kind === "favorite" || (triple && res.data.favoriteId)) {
+          this.favoriteCount += this.isFavorite ? (triple ? 0 : -1) : 1;
+          this.isFavorite = triple || !this.isFavorite;
+          this.favoriteId = this.isFavorite ? (triple ? res.data.favoriteId : res.data) : null;
+        }
+        if (spent) {
+          this.coinCount++;
+          this.isCoin = true;
+        }
+        ElMessage.success(label + "成功");
+        return res;
       } catch (error) {
-        ElMessage.warning("收藏失败：" + error);
-      }
-    },
-    // 投币视频
-    async handleCoin() {
-      try {
-        if (this.user.coinCount < 1) {
-          return ElMessage.warning("硬币不足");
-        }
-        if (this.isLogin) {
-          // 如果已经投币，则提示已经投币
-          if (this.isCoin) {
-            return ElMessage.info("对本稿件的投币数已经用完了");
-          }
-          const res = await fetchCoinVideo(
-            this.user.userId,
-            this.videoDetail.videoId
-          );
-          if (res.code === 200) {
-            ElMessage.success("投币成功");
-            this.coinCount++;
-            this.isCoin = true;
-            // 用户硬币数减一
-            this.updateUserCoin();
-          }
-        } else {
-          ElMessage.warning("请先登录");
-        }
-      } catch (error) {
-        ElMessage.warning(error);
-      }
-    },
-    // 一键三连视频
-    async handleTriple() {
-      try {
-        if (this.isLogin) {
-          const res = await fetchTripleVideo(
-            this.user.userId,
-            this.videoDetail.videoId
-          );
-          if (res.code === 200) {
-            ElMessage.success("一键三连成功");
-            // 如果没有点赞过，三连成功后，点赞数才加1，返回的数据中的goodId、collectId有值，则更新，分别存储起来用于取消点赞和取消收藏
-            if (!this.isLike) {
-              this.likeCount++;
-              this.likeId = res.data.likeId;
-              this.isLike = true;
-            }
-            if (!this.isFavorite) {
-              this.favoriteCount++;
-              this.favoriteId = res.data.favoriteId;
-              this.isFavorite = true;
-            }
-            if (!this.isCoin) {
-              this.coinCount++;
-              this.isCoin = true;
-              // 用户硬币数减一
-              this.updateUserCoin();
-            }
-            // 如果三连成功，
-            return Promise.resolve(res);
-          }
-        } else {
-          ElMessage.warning("请先登录");
-        }
-      } catch (error) {
-        ElMessage.error("一键三连失败：" + error);
-      }
-    },
-// 处理关注和取消关注
-    async handleFocus() {
-      if (!this.isLogin) {
-        return ElMessage.warning("请先登录");
-      }
-      const res = await this.handleFocusAction(
-        this.user.userId,
-        this.videoDetail.userId,
-        this.videoUserInfo.follow
-      );
-      if (res && res.code === 200) {
-        this.getVideoUserInfo();
+        if (current()) ElMessage.warning(error);
+      } finally {
+        if (current()) this.interactionBusy = false;
       }
     },
     // 处理大于1万的数字
@@ -932,15 +884,11 @@ export default {
         this.resizeCanvas(this.buttons[key].element, this.buttons[key].canvas);
       });
 
-      // 窗口大小变化时重置Canvas
-      window.addEventListener("resize", () => {
-        Object.keys(this.buttons).forEach((key) => {
-          this.resizeCanvas(
-            this.buttons[key].element,
-            this.buttons[key].canvas
-          );
-        });
-      });
+      window.addEventListener("resize", this.resizeCanvases);
+      window.addEventListener("blur", this.resetPress);
+    },
+    resizeCanvases() {
+      for (const { element, canvas } of Object.values(this.buttons)) this.resizeCanvas(element, canvas);
     },
     resizeCanvas(button, canvas) {
       const rect = button.getBoundingClientRect();
@@ -958,7 +906,7 @@ export default {
       const rect = button.getBoundingClientRect();
       const centerX = rect.width / 2;
       const centerY = rect.height / 2;
-      const radius = rect.width / 2 - 5;
+      const radius = Math.max(0, rect.width / 2 - 5);
 
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.beginPath();
@@ -974,87 +922,62 @@ export default {
       ctx.lineCap = "round";
       ctx.stroke();
     },
-    async startLongPress(key) {
-      this.isLongPress = false;
-      if (key !== "like") return;
-
-      // 标记激活状态
-      this.buttons.like.active = true;
-      this.pressTimer = setTimeout(async () => {
-        // 标记长按状态
-        this.isLongPress = true;
-        // 如果已经三连，长按直接返回
-        if (this.isLike && this.isFavorite && this.isCoin) {
-          return;
-        }
-
-        // 中途取消长按直接返回
-        if (!this.buttons.like.active) return;
-
-        this.buttons.like.element.classList.add("is-holding");
-        ["collect", "coin"].forEach((k) => {
-          this.buttons[k].canvas.style.display = "block";
-        });
-
-        try {
-          await Promise.all([
-            this.startProgress("collect"),
-            this.startProgress("coin"),
-          ]);
-          // 仅当仍处于激活状态时触发
-          if (this.buttons.like.active) {
-            // 进度条完成后向后端发起网络请求
-            const res = await this.handleTriple();
-            if (res.code === 200) {
-              // 请求接口成功后再执行放大动画
-              this.triggerScaleAnimation();
-            }
-          }
-        } catch (error) {
-          ElMessage.error("三连失败:" + error);
-        } finally {
-          // 无论成功与否都执行清理震动效果和隐藏进度条
-          this.endLongPress("like");
-        }
-      }, this.pressDelay);
-    },
-    endLongPress(key) {
-      if (key !== "like") return;
-
-      clearTimeout(this.pressTimer);
-      // 清除激活状态[1](@ref)
-      this.buttons.like.active = false;
+    resetPress(event) {
+      if (this.pressPointer == null || (event?.pointerId != null && event.pointerId !== this.pressPointer)) return;
+      this.pressPointer = null;
+      window.clearTimeout(this.pressTimer);
+      this.pressTimer = null;
       this.buttons.like.element.classList.remove("is-holding");
-      Object.keys(this.buttons).forEach((k) => {
-        this.buttons[k].canvas.style.display = "none";
-        this.buttons[k].progress = 0;
-        this.drawProgress(k);
-      });
-      // 鼠标弹起时若不是长按状态则执行普通点击事件，点赞或取消点赞
-      if (!this.isLongPress) {
-        this.handleGood();
+      for (const button of Object.values(this.buttons)) button.canvas.style.display = "none";
+    },
+    checkPress(event) {
+      if (this.pressPointer !== event.pointerId) return;
+      const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+      if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) {
+        this.resetPress();
       }
     },
-    startProgress(key) {
-      return new Promise((resolve) => {
-        let start = null;
-        const animate = (timestamp) => {
-          // 检查激活状态[1](@ref)
-          if (!this.buttons.like.active) {
-            resolve();
-            return;
+    startLongPress(event) {
+      if (event.button !== 0 || !event.isPrimary || this.pressPointer != null ||
+          !this.currentVideo || this.interactionBusy || this.interactionError) return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      this.pressPointer = event.pointerId;
+      this.isLongPress = false;
+      const timer = window.setTimeout(async () => {
+        this.isLongPress = true;
+        if (this.isLike && this.isFavorite && this.isCoin) return;
+        this.buttons.like.element.classList.add("is-holding");
+        for (const key of ["collect", "coin"]) this.buttons[key].canvas.style.display = "block";
+        try {
+          await this.startProgress(timer);
+          if (this.pressTimer !== timer) return;
+          const res = await this.handleTriple();
+          if (res?.code === 200) this.triggerScaleAnimation();
+        } finally {
+          if (this.pressTimer === timer) this.resetPress();
+        }
+      }, this.pressDelay);
+      this.pressTimer = timer;
+    },
+    endLongPress(event) {
+      this.checkPress(event);
+      if (this.pressPointer !== event.pointerId) return;
+      this.resetPress();
+      if (!this.isLongPress) this.handleGood();
+    },
+    startProgress(timer) {
+      return new Promise(resolve => {
+        let start;
+        const animate = timestamp => {
+          if (this.pressTimer !== timer) return resolve();
+          start ??= timestamp;
+          const progress = Math.min(((timestamp - start) / this.duration) * 100, 100);
+          for (const key of ["collect", "coin"]) {
+            this.buttons[key].progress = progress;
+            this.drawProgress(key);
           }
-
-          if (!start) start = timestamp;
-          const progress = Math.min(
-            ((timestamp - start) / this.duration) * 100,
-            100
-          );
-
-          this.buttons[key].progress = progress;
-          this.drawProgress(key);
-
-          progress < 100 ? requestAnimationFrame(animate) : resolve();
+          if (progress < 100) requestAnimationFrame(animate);
+          else resolve();
         };
         requestAnimationFrame(animate);
       });
