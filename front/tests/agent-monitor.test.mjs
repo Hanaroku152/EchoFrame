@@ -123,3 +123,36 @@ test('final readable latency excludes earlier model segments and replay', async 
     assert.equal(turn.streamTiming.finalReadableMs != null, !replay);
   }
 });
+
+for (const status of ['RUNNING', 'SUCCEEDED']) {
+test(`a late ${status} poll after a newer stream refresh only applies if terminal`, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const turn = { runId: 'r', events: [], snapshot: { status: 'RUNNING' } };
+  let endStream, resolvePoll, calls = 0;
+  const applied = [];
+  const monitor = createRunMonitor({
+    notice: { value: '' },
+    readAgentEvents: () => new Promise(resolve => { endStream = resolve; }),
+    getAgentRun: () => ++calls === 1
+      ? new Promise(resolve => { resolvePoll = resolve; })
+      : Promise.resolve({ status: 'RUNNING', totalModelCalls: 2 }),
+    applySnapshot(target, snapshot) {
+      target.snapshot = snapshot;
+      applied.push(snapshot.totalModelCalls);
+    }
+  });
+  const done = monitor.start(turn);
+  try {
+    t.mock.timers.tick(2500);
+    endStream();
+    await tick();
+    resolvePoll({ status, totalModelCalls: status === 'RUNNING' ? 1 : 3 });
+    await tick();
+    assert.deepEqual(applied, status === 'RUNNING' ? [2] : [2, 3]);
+    assert.equal(monitor.signal.aborted, status === 'SUCCEEDED');
+  } finally {
+    monitor.stop();
+    await done;
+  }
+});
+}

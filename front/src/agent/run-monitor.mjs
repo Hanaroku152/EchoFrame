@@ -50,9 +50,15 @@ function start(turn) {
         && turn.streamingText?.trim() === text.trim())
       timing.finalReadableMs = timing.candidate.readableMs;
   };
+  let requested = 0;
+  let lastApplied = 0;
   const refresh = async () => {
+    const request = ++requested;
     const snapshot = await getAgentRun(turn.runId, signal);
+    // Polls and stream refreshes can overlap. Always accept a definitive terminal state.
+    if (request < lastApplied && !terminal(snapshot.status)) return;
     if (!signal.aborted && !terminal(turn.snapshot?.status)) {
+      lastApplied = request;
       notice.value = '';
       if (terminal(snapshot.status)) {
         if (snapshot.status === 'SUCCEEDED') matchAnswer(snapshot.answer?.text);
