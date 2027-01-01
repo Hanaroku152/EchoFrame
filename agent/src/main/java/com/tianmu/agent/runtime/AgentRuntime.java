@@ -178,6 +178,7 @@ public class AgentRuntime {
         private final RunState run;
         private final String message;
         private final Progress progress = new Progress();
+        private boolean retriedDecision;
 
         private HostedLoop(RunState run, String message) {
             this.run = run;
@@ -229,7 +230,20 @@ public class AgentRuntime {
                                 return Decision.tool(call.name(),call.arguments());
                             }
                         }
-                        var decision = decide(run, context);
+                        Decision decision;
+                        try {
+                            decision = decide(run, context);
+                        } catch (AgentException failure) {
+                            var instructions = context.instructions();
+                            if (retriedDecision || !"INVALID_DECISION".equals(failure.code())
+                                    || instructions.toolChoice() != ModelInstructions.ToolChoice.REQUIRE_ANY
+                                    || !run.modelBudget().canRetryWithHeadroom()) throw failure;
+                            String hint = taskPolicy.invalidDecisionHint(context).orElseThrow(() -> failure);
+                            retriedDecision = true;
+                            run.checkpoint();
+                            decision = decide(run, context.withInstructions(new ModelInstructions(
+                                    instructions.toolChoice(), null, hint, false, instructions.reasoning())));
+                        }
                         run.checkpoint();
                         return decision;
                     }

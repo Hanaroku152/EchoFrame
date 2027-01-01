@@ -94,6 +94,34 @@ class CreatorInteractionTest {
             reset(publications);
         }
     }
+    @Test void invalidDraftDecisionGetsOneBudgetedRetryWithoutReplayingTools() throws Exception {
+        for (boolean repeated : List.of(false,true)) {
+            reset(model);
+            var invalid = new AgentException("INVALID_DECISION","Invalid structured model decision");
+            when(model.decide(any(),any())).thenThrow(invalid).thenAnswer(invocation -> {
+                ModelContext context = invocation.getArgument(0);
+                assertEquals(ModelInstructions.ToolChoice.REQUIRE_ANY, context.instructions().toolChoice());
+                assertFalse(context.instructions().requiredAction().isBlank());
+                if (repeated) throw invalid;
+                return Decision.tool("analyze_video_content",Map.of("video_id",1001));
+            }).thenAnswer(invocation -> {
+                ModelContext context = invocation.getArgument(0);
+                var evidence = context.observations().stream().filter(r -> r.tool().equals("analyze_video_content")).findFirst().orElseThrow();
+                return Decision.tool("prepare_comment_draft",Map.of("video_id",1001,"video_evidence_id",evidence.evidenceId(),
+                        "items",List.of(Map.of("text","水边有鸭子。"))));
+            });
+            var run = runs.create(CompanionCheckService.Action.COMMENT.message(1001),owner,null,
+                    UUID.randomUUID().toString(),null,new RequestContext("1001","",null,null,null),null);
+            long until = System.nanoTime()+5_000_000_000L;
+            while (!AgentTypes.terminal(run.snapshot().status()) && System.nanoTime()<until) Thread.sleep(10);
+            assertEquals(repeated ? Status.FAILED : Status.SUCCEEDED,run.snapshot().status(),run.snapshot().errorCode());
+            assertEquals(repeated ? 2 : 3,run.snapshot().modelCalls());
+            assertEquals(1,run.execution().exchanges().stream().filter(e -> e.call().name().equals("read_skill")).count());
+            if (repeated) assertEquals("INVALID_DECISION",run.snapshot().errorCode());
+            verifyNoInteractions(publications);
+        }
+    }
+
     @Test void videoReadback() {
         var tool = new com.tianmu.agent.tool.builtin.ReadResultTool();
         var context = mock(com.tianmu.agent.tool.ToolContext.class);

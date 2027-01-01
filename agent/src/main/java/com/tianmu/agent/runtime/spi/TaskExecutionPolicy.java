@@ -38,5 +38,6 @@ public interface TaskExecutionPolicy {
     default Optional<ToolCall> initialTool(Input input) { return Optional.empty(); }
     default boolean presentTool(Input input, Set<String> activeSkills, String name) { return true; }
     default boolean presentSkill(Input input, Set<String> activeSkills, String name) { return true; }
+    default Optional<String> invalidDecisionHint(ModelContext context) { return Optional.empty(); }
     default ModelInstructions modelInstructions(ModelContext context) { return ModelInstructions.automatic(); }
 }
