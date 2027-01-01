@@ -8,6 +8,7 @@
     "build:pages": "vue-cli-service build --mode pages",
     "preview:pages": "node scripts/preview-pages.cjs",
     "test:agent": "node --test tests/*.test.mjs",
+    "test:browser": "playwright test",
     "lint": "vue-cli-service lint"
   },
   "dependencies": {
@@ -28,6 +29,7 @@
   "devDependencies": {
     "@babel/core": "^7.12.16",
     "@babel/eslint-parser": "^7.12.16",
+    "@playwright/test": "^1.66.1",
     "@vue/cli-plugin-babel": "~5.0.0",
     "@vue/cli-plugin-eslint": "~5.0.0",
     "@vue/cli-plugin-router": "~5.0.0",
