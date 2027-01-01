@@ -12,6 +12,10 @@
 
 ## 在线体验
 
+**无需模型密钥**。打开[示例视频](https://hanaroku152.github.io/EchoFrame/#/video/1001)，在[助手](https://hanaroku152.github.io/EchoFrame/#/agent)选择预置问答，再到 [Trace Studio](https://hanaroku152.github.io/EchoFrame/#/trace) 查看执行过程。静态演示使用样例数据和脱敏回放，不会向真实用户发布回复。
+
+评论值守默认关闭。真实站点需配置业务服务、MySQL 和 Redis，设置 `TIANMU_COMMENT_WATCH_ENABLED=true` 并重启业务服务，由创作者对作品开启值守。模型生成草稿还需在服务端配置 `TIANMU_COMMENT_WATCH_MODEL_API_KEY`。审批后会进入真实发送流程，请先用隔离账号验证。参见 [v0.8.0 发布与恢复手册](docs/release-0.8.0.md)。
+
 [打开播放页](https://hanaroku152.github.io/EchoFrame/#/video/1001)，在视频旁查看助手如何查询弹幕。进入创作者的个人空间，还能浏览同一作者的其他投稿和收藏。
 
 <p align="center">
