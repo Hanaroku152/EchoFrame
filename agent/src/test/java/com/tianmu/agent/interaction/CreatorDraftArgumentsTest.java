@@ -39,6 +39,13 @@ class CreatorDraftArgumentsTest {
         assertEquals(List.of(ToolArguments.Problem.FEEDBACK_NOT_SELECTED,ToolArguments.Problem.AUTHOR_COMMITMENT,
                 ToolArguments.Problem.VIDEO_OVERCLAIM),result.issues().stream().limit(3).map(ToolArguments.Issue::code).toList());
     }
+    @Test void distinguishesObservedFramesFromAnUninterruptedSequence() {
+        var items = List.of("视频里装完 JDK 17 后直接跑了 java -version。","画面中看到了安装窗口和终端。",
+                "装完后可以直接打开新终端。").stream().map(text -> Map.of("text",text)).toList();
+        var result = CreatorDraftPreparation.preflight(new ToolCall("prepare_comment_draft",Map.of("items",items)),mock(ToolContext.class));
+        assertEquals(List.of(new ToolArguments.Issue("items[0].text",ToolArguments.Problem.VIDEO_OVERCLAIM)),result.issues());
+    }
+
     @Test void requestsCorrectionForUnverifiedScopeDiagnosisButAllowsChecks() {
         var items = List.of("检查一下是不是加到了用户变量而不是系统变量，或者终端没重启。",
                 "Path 必须加到系统环境变量。","检查当前终端能否找到 java。","用户变量和系统变量作用范围不同。","Path 并非必须加到系统环境变量。")
