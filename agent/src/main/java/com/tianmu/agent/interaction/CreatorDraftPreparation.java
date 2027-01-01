@@ -17,6 +17,9 @@ public final class CreatorDraftPreparation {
     private static final Pattern WHOLE_VIDEO = Pattern.compile(
             "(?:全片|整(?:个视频|期视频|期)|这期|本期|视频里)(?:确实|都|完全|一直|从头到尾|根本){0,3}"
             + "(?:漏讲|漏了|跳过了|没(?:有)?(?:提到|讲|演示|展示|出现|说过))");
+    private static final Pattern CONFIG_DIAGNOSIS = Pattern.compile(
+            "(?:是不是|是否|可能是|因为|原因是|误加到|错加到)[^，。！？]{0,18}用户(?:环境)?变量(?:里|中)?(?:而非|而不是|不是)系统(?:环境)?变量"
+            + "|(?i:path)(?:变量)?(?:必须|只能)(?:加|配|设置|添加)(?:在|到)?系统(?:环境)?变量");
     private final CreatorDraftStore drafts;
     public CreatorDraftPreparation(CreatorDraftStore drafts){this.drafts=drafts;}
     public static ToolCall normalize(ToolCall call) {
@@ -45,6 +48,8 @@ public final class CreatorDraftPreparation {
             String text = ((String)item.get("text")).replaceAll("[\\s\\p{Z}\\p{Cf}]+","");
             if (COMMITMENT.matcher(text).find())
                 issues.add(new ToolArguments.Issue(path+"text",ToolArguments.Problem.AUTHOR_COMMITMENT));
+            if (CONFIG_DIAGNOSIS.matcher(text).find())
+                issues.add(new ToolArguments.Issue(path+"text",ToolArguments.Problem.UNSUPPORTED_DIAGNOSIS));
             if (WHOLE_VIDEO.matcher(text).find())
                 issues.add(new ToolArguments.Issue(path+"text",ToolArguments.Problem.VIDEO_OVERCLAIM));
         }
