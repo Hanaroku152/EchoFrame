@@ -1,6 +1,7 @@
 package com.tianmu.agent;
 
 import com.tianmu.agent.adapters.storage.*;
+import com.tianmu.agent.feedback.FeedbackReview;
 import com.tianmu.agent.core.*;
 import com.tianmu.agent.core.AgentTypes.*;
 import com.tianmu.agent.core.PreparationTypes.*;
@@ -727,6 +728,13 @@ class MysqlStorageIntegrationTest {
         repository.close();
         repository=new MysqlRunRepository(source,mapper,cache,new FileObjectStore(directory),Duration.ofSeconds(30),16);
         assertArrayEquals(html,repository.report(run.id,owner,ref.artifactId()));
+        var reviews = new MysqlFeedbackReviewStore(source);
+        var key = new FeedbackReview.Key(owner.tenantId(), owner.userId(), run.id, ref.artifactId());
+        String entry = "a".repeat(64);
+        reviews.save(key, entry, FeedbackReview.Mark.IRRELEVANT);
+        reviews.save(key, entry, FeedbackReview.Mark.WORTH_EDITING);
+        assertEquals(Map.of(entry, FeedbackReview.Mark.WORTH_EDITING), new MysqlFeedbackReviewStore(source).load(key));
+        assertTrue(reviews.load(new FeedbackReview.Key(owner.tenantId(),"bob",run.id,ref.artifactId())).isEmpty());
         assertEquals(1,repository.load(run.id,owner).events().after(0).events().stream().filter(e->e.type().equals("ARTIFACT_READY")).count());
         assertThrows(AgentException.class,()->repository.report(run.id,new AccessScope(owner.tenantId(),"bob",owner.videoIds()),ref.artifactId()));
         repository.deleteSession(run.sessionId,owner); repository.garbageCollect();
