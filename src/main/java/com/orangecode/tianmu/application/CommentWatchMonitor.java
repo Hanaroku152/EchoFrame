@@ -57,6 +57,7 @@ final class CommentWatchMonitor {
         long completionTokens;
         long totalDurationMs;
         int fallbackCount;
+        long queued, withdrawn, failed, eligible, sent, onTime;
 
         Bucket(String key, String videoId, long videoIdNum, String label) {
             this.key = key;
@@ -72,12 +73,14 @@ final class CommentWatchMonitor {
             String normalizedGroupBy,
             LocalDateTime utcCutoff,
             long offsetSeconds,
-            LocalDateTime commentCutoff) {
+            LocalDateTime commentCutoff, LocalDateTime utcNow) {
         Bucket total = new Bucket("ALL", null, 0L, "ALL");
         Map<String, Bucket> groups = new LinkedHashMap<>();
 
         queryItemBuckets(db, normalizedGroupBy, utcCutoff, offsetSeconds, commentCutoff, total, groups);
         queryUsageBuckets(db, normalizedGroupBy, utcCutoff, offsetSeconds, total, groups);
+
+        queryDelivery(db, normalizedGroupBy, utcCutoff, offsetSeconds, utcNow, total, groups);
 
         List<Bucket> sortedBuckets = new ArrayList<>(groups.values());
         if ("day".equals(normalizedGroupBy)) {
@@ -279,6 +282,54 @@ final class CommentWatchMonitor {
         }, args.toArray());
     }
 
+    // One row per reply (unique reply_id). Retry scheduling never changes the cohort.
+    private static void queryDelivery(JdbcTemplate db, String groupBy, LocalDateTime cutoff,
+            long offset, LocalDateTime now, Bucket total, Map<String, Bucket> groups) {
+        boolean day = "day".equals(groupBy);
+        String dimension = day
+            ? "CAST(TIMESTAMPADD(SECOND, ?, i.queued_at) AS DATE) AS bucket_day"
+            : "i.video_id, MAX(v.title) AS video_title";
+        String sql = "SELECT " + dimension + """
+            , COUNT(*) AS queued,
+              SUM(CASE WHEN i.withdrawn_at IS NOT NULL THEN 1 ELSE 0 END) AS withdrawn,
+              SUM(CASE WHEN i.state='FAILED' THEN 1 ELSE 0 END) AS failed,
+              SUM(CASE WHEN i.delivered_at IS NOT NULL THEN 1 ELSE 0 END) AS sent,
+              SUM(CASE WHEN i.withdrawn_at IS NULL AND i.queued_at <= ? THEN 1 ELSE 0 END) AS eligible,
+              SUM(CASE WHEN i.withdrawn_at IS NULL AND i.queued_at <= ?
+                       AND i.delivered_at BETWEEN i.queued_at AND TIMESTAMPADD(HOUR, 24, i.queued_at)
+                       THEN 1 ELSE 0 END) AS on_time
+            FROM comment_watch_item i LEFT JOIN video v ON v.video_id=i.video_id
+            WHERE i.reply_id IS NOT NULL AND i.queued_at <= ?
+            """ + (cutoff == null ? "" : " AND i.queued_at >= ?")
+                + (day ? " GROUP BY bucket_day" : " GROUP BY i.video_id");
+        List<Object> args = new ArrayList<>();
+        if (day) args.add(offset);
+        args.add(now.minusHours(24));
+        args.add(now.minusHours(24));
+        args.add(now);
+        if (cutoff != null) args.add(cutoff);
+        db.query(sql, rs -> {
+            Bucket bucket = resolveBucket(rs, groupBy, groups);
+            for (Bucket b : new Bucket[]{total, bucket}) {
+                b.queued += rs.getLong("queued");
+                b.withdrawn += rs.getLong("withdrawn");
+                b.failed += rs.getLong("failed");
+                b.sent += rs.getLong("sent");
+                b.eligible += rs.getLong("eligible");
+                b.onTime += rs.getLong("on_time");
+            }
+        }, args.toArray());
+    }
+
+    private static CommentWatch.DeliveryMetrics delivery(Bucket b) {
+        double cost = computeRawCost(b.promptTokens, b.completionTokens);
+        return new CommentWatch.DeliveryMetrics(b.queued, b.withdrawn, b.failed,
+            b.queued - b.withdrawn - b.eligible, b.eligible, b.sent, b.onTime,
+            b.eligible == 0 ? null : roundOneDecimal(100.0 * b.onTime / b.eligible),
+            cost, b.sent == 0 ? null : cost * 100.0 / b.sent,
+            false, false);
+    }
+
     private static void appendItemCutoff(StringBuilder sql, List<Object> args,
                                          LocalDateTime utcCutoff, LocalDateTime commentCutoff) {
         if (utcCutoff != null) {
@@ -342,7 +393,7 @@ final class CommentWatchMonitor {
             clampInt(b.completionTokens),
             avgMs,
             b.fallbackCount,
-            rowCost);
+            rowCost, delivery(b));
     }
 
     private static CommentWatch.AdminMonitorSummary toSummary(Bucket total) {
@@ -382,7 +433,7 @@ final class CommentWatchMonitor {
             totalAvgMs,
             total.fallbackCount,
             totalFallbackRate,
-            costPerThousand);
+            costPerThousand, delivery(total));
     }
 
     private static double computeRawCost(long promptTokens, long completionTokens) {

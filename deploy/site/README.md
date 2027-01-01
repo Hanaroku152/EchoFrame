@@ -85,6 +85,8 @@ docker compose --env-file /opt/tianmu-site/config/release.env -f deploy/site/com
 
 ### 评论值守 MVP
 
+**v0.8 送达统计**：已有库完成下述 P1 迁移后、升级业务服务前，需再执行 [20270101_comment_watch_delivery.sql](migrations/20270101_comment_watch_delivery.sql)。参见[统计口径与回退说明](../../docs/comment-watch-delivery.md)。
+
 既有业务库先执行 [20261203_comment_watch.sql](migrations/20261203_comment_watch.sql)，再执行 P1 增量升级脚本 [20261218_comment_watch_p1.sql](migrations/20261218_comment_watch_p1.sql)（为 `comment_watch_item` 补齐 `primary_reason`、`secondary_reason` 列与 `idx_comment_watch_reason` 索引，为 `comment_watch_plan` 补齐单视频微调列 `video_stance`、`video_context_note`、`video_ban_words`，为 `comment` 补齐联合索引 `idx_comment_video_parent_user`，并新增 `comment_watch_creator_config` 与无正文用量统计表 `comment_watch_usage_log`）。脚本在 MySQL 8 中先通过 `information_schema` 校验 `comment_watch_item`、`comment_watch_plan`、`comment` 三张基础表均存在（缺表时以 `SIGNAL SQLSTATE '45000'` 明确报错且不改动旧表），添加索引显式采用 `ALGORITHM=INPLACE, LOCK=NONE`，遇到中途失败可安全重跑。执行迁移时必须使用 `mysql` CLI（附 `--default-character-set=utf8mb4` 且提前选中目标业务库，切勿使用按分号拆分的 JDBC 脚本工具执行，以免破坏 `DELIMITER $$` 存储过程）；最小数据库账号权限清单为 `SELECT, INSERT, ALTER, CREATE, INDEX, CREATE ROUTINE, ALTER ROUTINE, EXECUTE`。新库初始化直接使用 `business-schema.sql`（已包含上述表结构与索引），不要重复执行升级脚本。把 `TIANMU_COMMENT_WATCH_ENABLED=true` 加到业务服务环境变量（网站 Compose 的私有 `business.env`），重启业务服务。注意：`deploy/site/prepare.py` 每次发版会重新生成 `business.env`，重新运行后请确认保留或补回 `TIANMU_COMMENT_WATCH_*` 环境变量。该开关默认关闭，功能不依赖 Agent 模型服务或新中间件。
 
 作者在「创作中心 → 稿件管理 → 评论值守」为公开稿件开启值守。首版窗口从开启时起计 72 小时，只收集之后的新一级主评论（不含楼中楼回复）。前 2 小时每 5 分钟巡检，2–24 小时每 30 分钟，24–72 小时每 2 小时。默认对简单感谢提供固定回复建议，其余评论交由作者处理。确认后的回复由后台发布到原评论下，发布失败会自动重试，重试耗尽后可在列表中手动重试。同一确认只对应一个回复 ID。

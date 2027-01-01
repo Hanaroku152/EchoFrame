@@ -23,7 +23,8 @@ def prepare(mode):
         if not marker or base.count(index) != 1:
             raise ValueError("Update the legacy fixture for the new schema layout")
         sql += "\n".join(line for line in base.splitlines() if index not in line) + "\n"
-        for migration in ("20261203_comment_watch.sql", "20261218_comment_watch_p1.sql"):
+        for migration in ("20261203_comment_watch.sql", "20261218_comment_watch_p1.sql",
+                          "20270101_comment_watch_delivery.sql"):
             sql += (SITE / "migrations" / migration).read_text(encoding="utf8") + "\n"
     subprocess.run(
         ["docker", "exec", "-i", "-e", "MYSQL_PWD", os.environ["MYSQL_CONTAINER"],

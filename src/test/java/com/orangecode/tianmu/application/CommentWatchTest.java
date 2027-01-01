@@ -86,6 +86,7 @@ class CommentWatchTest {
             assertEquals(List.of("video_id", "parent_comment_id", "user_id"), mysqlIdxCols,
                 "First P1 migration run must create idx_comment_video_parent_user in exact column order");
             executeMysqlScript(db, java.nio.file.Path.of("deploy/site/migrations/20261218_comment_watch_p1.sql"));
+            executeMysqlScript(db, java.nio.file.Path.of("deploy/site/migrations/20270101_comment_watch_delivery.sql"));
         }
         db.update("INSERT INTO `user`(user_id,nickname) VALUES (1,'creator'),(2,'viewer')");
         db.update("INSERT INTO video(video_id,user_id,title,description,cover_url,duration,status,is_delete) VALUES (10,1,'Published','Video brief','/cover/10.jpg',120,2,0),(20,2,'Private','','',60,1,0)");
@@ -2744,6 +2745,47 @@ class CommentWatchTest {
         proxy.setProxyTargetClass(true);
         proxy.addAdvice(new TransactionInterceptor(manager, new AnnotationTransactionAttributeSource()));
         return (CommentWatch) proxy.getProxy();
+    }
+
+    @Test
+    void deliveryUsesMatureUniqueRepliesAndSeparatesWithdrawalsAndCosts() {
+        db.update("UPDATE `user` SET role='admin' WHERE user_id=1");
+        var now = LocalDateTime.of(2026, 12, 28, 12, 0);
+        var queued = now.minusHours(24);
+        String sql = """
+            INSERT INTO comment_watch_item(comment_id,video_id,state,reply_id,queued_at,
+                delivered_at,withdrawn_at,send_attempts) VALUES (?,?,?,?,?,?,?,?)
+            """;
+        db.update(sql, 1, 10, "SENT", 11, queued, now, null, 2);
+        db.update(sql, 2, 10, "SENT", 12, queued.minusSeconds(1), now, null, 1);
+        db.update(sql, 3, 10, "REVIEW", 13, queued, null, queued, 0);
+        db.update(sql, 4, 10, "FAILED", 14, queued, null, null, 3);
+        db.update(sql, 5, 20, "APPROVED", 15, now, null, null, 0);
+        db.update(sql, 6, 10, "SENT", 16, null, null, null, 0);
+        db.update(sql, 7, 10, "SENT", 17, now.minusDays(10), now.minusDays(9), null, 1);
+        db.update("""
+            INSERT INTO comment_watch_usage_log(id,video_id,owner_id,batch_size,prompt_tokens,completion_tokens,created_at)
+            VALUES(1,10,1,4,1000,500,?)
+            """, queued);
+        for (String group : List.of("video", "day")) {
+            var report = CommentWatchMonitor.buildReport(db, "7d", group, now.minusDays(7),
+                0, now.minusDays(7), now);
+            var d = report.summary().delivery();
+            assertEquals(5, d.queued());
+            assertEquals(1, d.withdrawn());
+            assertEquals(1, d.failed());
+            assertEquals(1, d.observing());
+            assertEquals(3, d.eligible());
+            assertEquals(2, d.sent());
+            assertEquals(1, d.sentWithin24h());
+            assertEquals(33.3, d.successRate24h());
+            assertEquals(0.1, d.backgroundCostPer100Sent());
+            assertEquals(5, report.rows().stream().mapToLong(r -> r.delivery().queued()).sum());
+            var pending = report.rows().stream().map(CommentWatch.AdminMonitorRow::delivery)
+                .filter(row -> row.observing() == 1).findFirst().orElseThrow();
+            assertNull(pending.successRate24h());
+            assertNull(pending.backgroundCostPer100Sent());
+        }
     }
 
     @Test

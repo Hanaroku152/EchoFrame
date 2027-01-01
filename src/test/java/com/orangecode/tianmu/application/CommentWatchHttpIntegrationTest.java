@@ -218,6 +218,8 @@ class CommentWatchHttpIntegrationTest {
             .andExpect(jsonPath("$.data.available").value(true))
             .andExpect(jsonPath("$.data.groupBy").value("day"))
             .andExpect(jsonPath("$.data.summary.totalPrimaryComments").value(2))
+            .andExpect(jsonPath("$.data.summary.delivery.sent").value(1))
+            .andExpect(jsonPath("$.data.summary.delivery.eligible").value(0))
             .andExpect(jsonPath("$.data.rows[0].key").value(org.hamcrest.Matchers.matchesPattern("\\d{4}-\\d{2}-\\d{2}")));
         mvc.perform(get("/admin/comment-watch/monitor").param("range", "7d").param("groupBy", "video").header("Authorization", admin))
             .andExpect(status().isOk())

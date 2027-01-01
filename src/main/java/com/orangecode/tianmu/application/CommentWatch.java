@@ -201,6 +201,11 @@ public class CommentWatch {
             int remainingToday,
             int cooldownSeconds,
             List<PreviewSample> samples) {}
+    public record DeliveryMetrics(
+            long queued, long withdrawn, long failed, long observing, long eligible,
+            long sent, long sentWithin24h, Double successRate24h,
+            double backgroundEstimatedCost, Double backgroundCostPer100Sent,
+            boolean previewUsageAvailable, boolean invoiceAvailable) {}
     public record AdminMonitorSummary(
             int totalPrimaryComments,
             int draftCoveredCount,
@@ -223,7 +228,7 @@ public class CommentWatch {
             int avgDurationMs,
             int fallbackCount,
             double fallbackRate,
-            double estimatedCostPerThousand) {}
+            double estimatedCostPerThousand, DeliveryMetrics delivery) {}
     public record AdminMonitorRow(
             String key,
             String videoId,
@@ -248,7 +253,7 @@ public class CommentWatch {
             int completionTokens,
             int avgDurationMs,
             int fallbackCount,
-            double estimatedCost) {}
+            double estimatedCost, DeliveryMetrics delivery) {}
     public record AdminMonitorReport(
             String range,
             String groupBy,
@@ -965,7 +970,7 @@ public class CommentWatch {
                     0, 0, 0, 0, 0, 0, 0,
                     null, null, null, true,
                     0, 0, 0, 0,
-                    0, 0, 0, 0, 0, 0.0, 0.0),
+                    0, 0, 0, 0, 0, 0.0, 0.0, null),
                 List.of(),
                 false);
         }
@@ -973,7 +978,7 @@ public class CommentWatch {
         long offsetSeconds = storageOffsetSeconds(utcNow);
         LocalDateTime commentCutoff = utcCutoff == null ? null : utcToStorage(utcCutoff);
         return CommentWatchMonitor.buildReport(
-            db, normalizedRange, normalizedGroupBy, utcCutoff, offsetSeconds, commentCutoff);
+            db, normalizedRange, normalizedGroupBy, utcCutoff, offsetSeconds, commentCutoff, utcNow);
     }
 
     @Transactional
@@ -1084,8 +1089,9 @@ public class CommentWatch {
         }
         db.update("""
             UPDATE comment_watch_item SET state='APPROVED',approved_text=?,reply_id=?,send_attempts=0,
+                queued_at=CASE WHEN ? THEN ? ELSE queued_at END, withdrawn_at=NULL,
                 send_after=? WHERE video_id=? AND comment_id=?
-            """, reply, replyId, sendAt, videoId, commentId);
+            """, reply, replyId, "REVIEW".equals(item.state()), sendAt, sendAt, videoId, commentId);
     }
 
     @Transactional
@@ -1192,8 +1198,8 @@ public class CommentWatch {
             long replyId = item.replyId() != null ? item.replyId() : nextId();
             db.update("""
                 UPDATE comment_watch_item SET state='APPROVED',approved_text=?,reply_id=?,send_attempts=0,
-                    send_after=? WHERE video_id=? AND comment_id=?
-                """, entry.reply(), replyId, graceEnd, videoId, entry.commentId());
+                    queued_at=?,withdrawn_at=NULL,send_after=? WHERE video_id=? AND comment_id=?
+                """, entry.reply(), replyId, now(), graceEnd, videoId, entry.commentId());
             queuedIds.add(Long.toString(entry.commentId()));
         }
 
@@ -1316,10 +1322,10 @@ public class CommentWatch {
                     continue;
                 }
                 int updated = db.update("""
-                    UPDATE comment_watch_item SET state='REVIEW',send_after=NULL,send_attempts=0
+                    UPDATE comment_watch_item SET state='REVIEW',withdrawn_at=?,send_after=NULL,send_attempts=0
                     WHERE video_id=? AND comment_id=? AND state='APPROVED' AND send_attempts=0
                       AND send_after=? AND send_after>?
-                    """, videoId, commentId, expectedGraceEnd, now);
+                    """, now, videoId, commentId, expectedGraceEnd, now);
                 if (updated > 0) {
                     reverted++;
                     rememberGraceEnd(videoId, expectedGraceEnd);
@@ -2065,7 +2071,7 @@ public class CommentWatch {
         request.setUserId(video.ownerId());
         request.setContent(item.text());
         comments.createAuthorComment(request, item.replyId());
-        db.update("UPDATE comment_watch_item SET state='SENT' WHERE comment_id=?", commentId);
+        db.update("UPDATE comment_watch_item SET state='SENT',delivered_at=? WHERE comment_id=?", now(), commentId);
     }
 
     public void retryLater(Delivery job) {
