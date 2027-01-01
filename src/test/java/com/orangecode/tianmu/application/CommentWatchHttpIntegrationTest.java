@@ -113,6 +113,20 @@ class CommentWatchHttpIntegrationTest {
             .andExpect(jsonPath("$.code").value(40400));
         mvc.perform(get("/creator/videos/10/comment-watch").header("Authorization", author))
             .andExpect(jsonPath("$.data.items[0].category").value("THANKS"));
+        var queued = mvc.perform(post("/creator/videos/10/comment-watch/batch-approve").header("Authorization", author)
+                .contentType("application/json").content("{\"items\":[{\"commentId\":\"" + comment + "\",\"text\":\"谢谢分享\"}]}"))
+            .andExpect(jsonPath("$.data.queuedCount").value(1)).andReturn();
+        String key = com.jayway.jsonpath.JsonPath.read(queued.getResponse().getContentAsString(), "$.data.batchKey");
+        var scheduled = db.queryForObject("SELECT send_after FROM comment_watch_item WHERE comment_id=?", LocalDateTime.class, comment);
+        mvc.perform(post("/creator/videos/10/comment-watch/batch-undo").header("Authorization", author)
+                .contentType("application/json").content("{\"commentIds\":[\"" + comment + "\"],\"opType\":\"approve\",\"batchKey\":\"" + key + "\"}"))
+            .andExpect(jsonPath("$.data.revertedCount").value(1));
+        watch.deliver(new CommentWatch.Delivery(10, comment, 0, scheduled));
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM comment WHERE parent_comment_id=?", Integer.class, comment));
+        assertEquals("REVIEW", db.queryForObject(
+            "SELECT state FROM comment_watch_item WHERE comment_id=? AND send_after IS NULL AND withdrawn_at IS NOT NULL",
+            String.class, comment));
+
         String path = "/creator/videos/10/comment-watch/" + comment + "/approve";
         mvc.perform(post(path).header("Authorization", author).contentType("application/json").content("{\"text\":\"谢谢你\"}"))
             .andExpect(jsonPath("$.code").value(200));
