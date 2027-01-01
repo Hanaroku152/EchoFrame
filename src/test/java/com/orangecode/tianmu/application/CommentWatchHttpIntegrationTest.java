@@ -27,6 +27,10 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Base64;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
@@ -128,10 +132,15 @@ class CommentWatchHttpIntegrationTest {
             String.class, comment));
 
         String path = "/creator/videos/10/comment-watch/" + comment + "/approve";
-        mvc.perform(post(path).header("Authorization", author).contentType("application/json").content("{\"text\":\"谢谢你\"}"))
-            .andExpect(jsonPath("$.code").value(200));
-        db.update("UPDATE comment_watch_item SET send_after=? WHERE comment_id=?", LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1), comment);
+        race(() -> {
+            mvc.perform(post(path).header("Authorization", author).contentType("application/json").content("{\"text\":\"谢谢你\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+            return null;
+        });
+        long reply = db.queryForObject("SELECT reply_id FROM comment_watch_item WHERE comment_id=?", Long.class, comment);
+        failAndRetry(author, comment, reply);
         var pending = watch.dueDeliveries().get(0);
+        assertEquals(comment, pending.commentId());
         var worker = new CommentWatchWorker(watch, model);
         try {
             worker.start();
@@ -148,17 +157,14 @@ class CommentWatchHttpIntegrationTest {
         mvc.perform(post(path).header("Authorization", author).contentType("application/json").content("{\"text\":\"谢谢你\"}"))
             .andExpect(jsonPath("$.code").value(200));
         assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM comment WHERE parent_comment_id=? AND user_id=1", Integer.class, comment));
+        assertEquals(reply, db.queryForObject("""
+            SELECT c.comment_id FROM comment c JOIN comment_watch_item i ON c.comment_id=i.reply_id
+            WHERE i.comment_id=? AND c.parent_comment_id=i.comment_id AND c.content='谢谢你'
+              AND i.delivered_at IS NOT NULL AND i.send_attempts=0
+            """, Long.class, comment));
         assertEquals(2, db.queryForObject("SELECT comment_count FROM video_stats WHERE video_id=10", Integer.class));
 
-        mvc.perform(post("/video/create/comment").header("Authorization", viewer)
-                .contentType("application/json").content("{\"videoId\":10,\"content\":\"谢谢！\"}"))
-            .andExpect(jsonPath("$.code").value(200));
-        long deleted = db.queryForObject("SELECT MAX(comment_id) FROM comment WHERE user_id=2", Long.class);
-        db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=10", LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1));
-        watch.process(10);
-        mvc.perform(post("/creator/videos/10/comment-watch/" + deleted + "/approve").header("Authorization", author)
-                .contentType("application/json").content("{\"text\":\"感谢\"}"))
-            .andExpect(jsonPath("$.code").value(200));
+        long deleted = approveViewerComment(author, viewer);
         mvc.perform(post("/video/delete/comment").header("Authorization", viewer).contentType("application/json")
                 .content("{\"videoId\":10,\"id\":" + deleted + "}"))
             .andExpect(jsonPath("$.code").value(200));
@@ -250,6 +256,7 @@ class CommentWatchHttpIntegrationTest {
                 .contentType("application/json").content("{\"commentIds\":[\"" + comment + "\"],\"opType\":\"approve\",\"batchKey\":\"2099-01-01T00:00:00Z\"}"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.alreadySentCount").value(1));
+        verifyPauseAndDisable(author, viewer);
         } finally {
             if (prevJwtSecret == null) {
                 System.clearProperty("tianmu.jwt.secret-base64");
@@ -271,6 +278,96 @@ class CommentWatchHttpIntegrationTest {
                     // ignore missing optional table during teardown
                 }
             }
+        }
+    }
+
+    private long approveViewerComment(String author, String viewer) throws Exception {
+        mvc.perform(post("/video/create/comment").header("Authorization", viewer)
+                .contentType("application/json").content("{\"videoId\":10,\"content\":\"谢谢！\"}"))
+            .andExpect(jsonPath("$.code").value(200));
+        long comment = db.queryForObject("SELECT MAX(comment_id) FROM comment WHERE user_id=2", Long.class);
+        db.update("UPDATE comment_watch_plan SET next_run_at=UTC_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE video_id=10");
+        watch.process(10);
+        mvc.perform(post("/creator/videos/10/comment-watch/" + comment + "/approve").header("Authorization", author)
+                .contentType("application/json").content("{\"text\":\"感谢\"}"))
+            .andExpect(jsonPath("$.code").value(200));
+        return comment;
+    }
+
+    private void verifyPauseAndDisable(String author, String viewer) throws Exception {
+        String plan = "/creator/videos/10/comment-watch";
+        mvc.perform(put(plan).header("Authorization", author).contentType("application/json").content("{\"enabled\":true}"))
+            .andExpect(jsonPath("$.code").value(200));
+        long approved = approveViewerComment(author, viewer);
+        long comment = approveViewerComment(author, viewer);
+        db.update("UPDATE comment_watch_item SET send_after=UTC_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE comment_id IN (?,?)", approved, comment);
+        mvc.perform(post(plan + "/stop").header("Authorization", author))
+            .andExpect(jsonPath("$.data.state").value("PAUSED"));
+        var due = watch.dueDeliveries();
+        assertEquals(2, due.size());
+        var first = due.stream().filter(job -> job.commentId() == approved).findFirst().orElseThrow();
+        var pending = due.stream().filter(job -> job.commentId() == comment).findFirst().orElseThrow();
+        race(() -> {
+            watch.deliver(first);
+            return null;
+        });
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM comment WHERE parent_comment_id=?", Integer.class, approved));
+        assertEquals("SENT", db.queryForObject("SELECT state FROM comment_watch_item WHERE comment_id=?", String.class, approved));
+        mvc.perform(put(plan).header("Authorization", author).contentType("application/json").content("{\"enabled\":false}"))
+            .andExpect(jsonPath("$.code").value(200));
+        watch.deliver(pending);
+        watch.retryLater(pending);
+        assertEquals("INVALID", db.queryForObject("SELECT state FROM comment_watch_item WHERE comment_id=?", String.class, comment));
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM comment WHERE parent_comment_id=?", Integer.class, comment));
+    }
+
+    private void failAndRetry(String author, long comment, long reply) throws Exception {
+        // Fail after the public reply insert, before its transaction can record SENT.
+        db.execute("""
+            CREATE TRIGGER watch_it_fail_sent BEFORE UPDATE ON comment_watch_item FOR EACH ROW
+            BEGIN
+              IF NEW.state='SENT' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='watch_it_forced_failure'; END IF;
+            END
+            """);
+        var failedWorker = new CommentWatchWorker(watch, model);
+        try {
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                db.update("UPDATE comment_watch_item SET send_after=UTC_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE comment_id=?", comment);
+                var stale = watch.dueDeliveries().get(0);
+                failedWorker.deliver();
+                assertEquals(attempt, db.queryForObject("SELECT send_attempts FROM comment_watch_item WHERE comment_id=?", Integer.class, comment));
+                watch.retryLater(stale);
+                assertEquals(attempt == 3 ? "FAILED" : "APPROVED", db.queryForObject("""
+                    SELECT state FROM comment_watch_item WHERE comment_id=? AND reply_id=?
+                      AND send_attempts=? AND delivered_at IS NULL AND send_after>UTC_TIMESTAMP(3)
+                    """, String.class, comment, reply, attempt));
+                assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM comment WHERE parent_comment_id=?", Integer.class, comment));
+                assertEquals(1, db.queryForObject("SELECT comment_count FROM video_stats WHERE video_id=10", Integer.class));
+            }
+        } finally {
+            failedWorker.stop();
+            db.execute("DROP TRIGGER watch_it_fail_sent");
+        }
+        mvc.perform(post("/creator/videos/10/comment-watch/items/" + comment + "/retry").header("Authorization", author)
+                .contentType("application/json").content("{\"text\":\"谢谢你\"}"))
+            .andExpect(jsonPath("$.data.state").value("APPROVED"))
+            .andExpect(jsonPath("$.data.replyId").value(Long.toString(reply)));
+    }
+
+    private static void race(Callable<Void> operation) throws Exception {
+        var pool = Executors.newFixedThreadPool(2);
+        var barrier = new CyclicBarrier(2);
+        Callable<Void> concurrent = () -> {
+            barrier.await(5, TimeUnit.SECONDS);
+            return operation.call();
+        };
+        try {
+            var first = pool.submit(concurrent);
+            var second = pool.submit(concurrent);
+            first.get(15, TimeUnit.SECONDS);
+            second.get(15, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
         }
     }
 }
