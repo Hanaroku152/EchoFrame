@@ -36,7 +36,7 @@
         </details>
       </div>
       <button class="finding" :aria-expanded="opened === key" @click="expand(goal,id,key,item)">{{ item.title }}</button>
-      <p v-if="key === (opened || first?.key) && formatSourceCounts(counts)" class="counts">
+      <p v-if="key === (opened || first?.key) && counts && formatSourceCounts(counts)" class="counts">
         <span v-if="counts.incomplete">本次核实</span>
         <span>{{ formatSourceCounts(counts) }}</span>
       </p>
