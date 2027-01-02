@@ -136,3 +136,14 @@ test('normal paging, limits, deferrals and format errors are not failures and ne
   assert.equal(isCheckOutcomeIncomplete('DONE'), false)
   assert.equal(isCheckOutcomeFailure('DONE'), false)
 })
+
+test('CompanionFindings renders optional actions, routes to Companion and maps CANCELLED draft state', () => {
+  const findings = fs.readFileSync(new URL('../src/views/platform/children/CompanionFindings.vue', import.meta.url), 'utf8')
+  assert.match(findings, /v-if="detail\.actions\?\.length"/)
+  assert.doesNotMatch(findings, /AgentWorkspace/)
+  assert.match(findings, /CANCELLED:\s*'草稿已取消'/)
+  const draft = fs.readFileSync(new URL('../src/components/agent/CreatorDraft.vue', import.meta.url), 'utf8')
+  assert.match(draft, /取消草稿/)
+  assert.match(draft, /确认按原编号重发/)
+  assert.match(draft, /回执已确认发送，问题是否改善需结合后续反馈核对/)
+})

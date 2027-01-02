@@ -165,6 +165,16 @@ export async function confirmCreatorDraft(id, items, signal, videoId, version) {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items, videoId, version }),
   })).json()
 }
+export async function cancelCreatorDraft(id, signal, videoId, version) {
+  return (await request(`${runPath(id)}/creator-draft/cancel`, {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ videoId, version }),
+  })).json()
+}
+export async function retryCreatorDraft(id, items, signal, videoId, version) {
+  return (await request(`${runPath(id)}/creator-draft/retry`, {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items, videoId, version }),
+  })).json()
+}
 export async function cancelAgentRun(id, signal) {
   return readRunSnapshot(
     await request(`${runPath(id)}/cancel`, { method: 'POST', signal })

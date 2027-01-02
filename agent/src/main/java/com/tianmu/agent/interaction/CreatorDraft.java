@@ -16,7 +16,11 @@ public record CreatorDraft(UUID runId, String tenantId, String userId, String vi
     public CreatorDraft with(String state, List<Item> items) {
         Basis selected=basis;
         if(basis!=null){var refs=new HashMap<String,String>();for(var item:items)if(basis.itemTopics().containsKey(item.id()))refs.put(item.id(),basis.itemTopics().get(item.id()));selected=new Basis(basis.videoEvidenceId(),basis.feedbackEvidenceId(),refs);}
-        return new CreatorDraft(runId, tenantId, userId, videoId, kind, state, items, selected, state.equals("DRAFT") ? version+1 : version);
+        return new CreatorDraft(runId, tenantId, userId, videoId, kind, state, items, selected,
+                Set.of("DRAFT", "CANCELLED").contains(state) ? version + 1 : version);
+    }
+    public CreatorDraft retryAttempt() {
+        return new CreatorDraft(runId, tenantId, userId, videoId, kind, "PUBLISHING", items, basis, version + 1);
     }
     public static void validate(String kind, List<Item> items) {
         if (!Set.of("COMMENT", "DANMAKU").contains(kind) || items == null || items.isEmpty() || items.size() > 10)
