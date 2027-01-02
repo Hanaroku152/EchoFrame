@@ -5,6 +5,8 @@ import {
   buildDirectGoalPayload,
   classifyGoalProposal,
   formatGoalReceipt,
+  isNativeExpiry,
+  needsConsentConfirmation,
 } from '../src/agent/echo-goal-proposal.mjs'
 
 test('explicit delegation with unique video produces DIRECT_CREATE payload and receipt', () => {
@@ -60,4 +62,31 @@ test('dual-mode VUE_APP_COMPANION branches are removed from router, host and cre
   assert.match(platformSrc, /to="\/agent"/)
   assert.match(workspaceSrc, /name="goal-draft"/)
   assert.doesNotMatch(workspaceSrc, /v-if="companion && turn\.runId === activeRunId/)
+})
+
+test('account-level consent requires first-enable or version change and skips re-signing afterwards', () => {
+  assert.equal(needsConsentConfirmation(null), true)
+  assert.equal(needsConsentConfirmation({ consented: false, requiredVersion: 'feedback-deepseek-v1' }), true)
+  assert.equal(
+    needsConsentConfirmation({
+      consented: true,
+      requiredVersion: 'feedback-deepseek-v2',
+      acceptedVersion: 'feedback-deepseek-v1',
+    }),
+    true
+  )
+  assert.equal(
+    needsConsentConfirmation({
+      consented: true,
+      requiredVersion: 'feedback-deepseek-v1',
+      acceptedVersion: 'feedback-deepseek-v1',
+    }),
+    false
+  )
+  assert.equal(isNativeExpiry('9999-12-31 23:59:59.000000'), true)
+  assert.equal(isNativeExpiry('2027-02-01 00:00:00.000000'), false)
+
+  const inherited = buildDirectGoalPayload({ video: '1002', runId: 'run-456', consent: false })
+  assert.equal(inherited.consent, false)
+  assert.equal(inherited.video, '1002')
 })

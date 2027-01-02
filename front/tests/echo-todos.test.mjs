@@ -2,11 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {
+  CHECK_OUTCOME_LABELS,
   applyFindingResponse,
   buildChatDeliveries,
   collectFindings,
   findingKey,
   formatSourceCounts,
+  isCheckOutcomeFailure,
+  isCheckOutcomeIncomplete,
   partitionFindings,
   selectPrimaryCard,
 } from '../src/agent/echo-todos.mjs'
@@ -120,4 +123,16 @@ test('standalone page exposes exactly two primary views (对话 + 待办) and sh
   const workspace = fs.readFileSync(new URL('../src/views/agent/AgentWorkspace.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(workspace, /props\.companion\s*\?\s*toRefs\(reactive\(assistantState\(\)\)\)/)
   assert.match(workspace, /storeToRefs\(assistant\)/)
+})
+
+test('normal paging, limits, deferrals and format errors are not failures and never claim no issues early', () => {
+  for (const outcome of ['MORE', 'AUTO_LIMIT', 'DEFERRED', 'RUNNING', 'FORMAT_ERROR']) {
+    assert.equal(isCheckOutcomeIncomplete(outcome), true, `${outcome} must remain incomplete`)
+    assert.equal(isCheckOutcomeFailure(outcome), false, `${outcome} must not be misreported as service failure`)
+    assert.ok(CHECK_OUTCOME_LABELS[outcome], `${outcome} must have a clear Chinese label`)
+  }
+  assert.equal(isCheckOutcomeFailure('FAILED'), true)
+  assert.equal(isCheckOutcomeIncomplete('FAILED'), true)
+  assert.equal(isCheckOutcomeIncomplete('DONE'), false)
+  assert.equal(isCheckOutcomeFailure('DONE'), false)
 })

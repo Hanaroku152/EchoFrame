@@ -33,9 +33,15 @@ class BusinessIntegrationTest {
         var api = new CompanionController(db,user,config,secret,viewerKey);
         assertThrows(BridgeException.class, () -> api.create(new CompanionController.Create(1002,true)));
         assertThrows(BridgeException.class, () -> api.create(new CompanionController.Create(1001,false)));
+        assertFalse(api.consentStatus().consented());
         var id = api.create(new CompanionController.Create(1001,true));
-        assertEquals(id,api.create(id,new CompanionController.Create(1001,true)));
+        assertTrue(api.consentStatus().consented());
+        assertEquals(id,api.create(id,new CompanionController.Create(1001,false)));
+        var secondId = api.create(new CompanionController.Create(1003,false));
+        assertThrows(BridgeException.class, () -> api.create(new CompanionController.Create(1002,false)));
+        db.update("DELETE FROM companion_goal WHERE goal_id=?",secondId.toString());
         assertEquals(1,api.list().size());
+        assertTrue(api.list().get(0).expiresUtc().startsWith("9999-"));
         assertThrows(BridgeException.class, () -> api.create(id,new CompanionController.Create(1002,true)));
         var page = new CompanionController.Page(id,1,"COMMENT",0);
         try {
@@ -115,6 +121,7 @@ class BusinessIntegrationTest {
             db.update("UPDATE video SET status=1,create_time=NOW() WHERE video_id=1001");
             db.update("DELETE FROM comment WHERE comment_id=990001");
             db.update("DELETE FROM companion_goal WHERE goal_id=?",id.toString());
+            db.update("DELETE FROM companion_account_consent WHERE owner_id IN (881,882)");
         }
     }
     @Test void pageAndOwnedSearchReturnTheSamePublicationInstant() {
