@@ -8,17 +8,17 @@
 
 2027-01-02 更新 · [主线 #108](https://github.com/Hanaroku152/EchoFrame/issues/108) · [领域模型](companion-domain.md) · [当前授权与开关](companion-grant.md)
 
-以下是目标体验。当前常驻功能仍从创作中心进入，受部署开关控制。首页入口、统一会话和领域模型迁移尚未完成。下方版本计划保留原有验收条件，独立的全站改版与节时试点不阻塞入口开发。
+Alpha 已接入首页入口，需部署时启用 Echo Dots。下文描述完整目标体验，尚未完成全链路验收。
 
 ### 从首页开始
 
-首页继续展示视频推荐。点击顶部 **Echo** 直接进入桌面端对话，首次打开即可输入，再次打开恢复主会话。有未读提醒时入口显示小蓝点。创作中心复用同一入口，从播放页进入时带上当前视频和播放位置。面向用户统一叫 Echo，工程中的 Echo Dots 指持续观察和跟进能力。
+首页继续展示视频推荐。登录后点击右下角的「个人助手」进入主对话，也可从创作中心打开同一页面（`/platform/companion`）。播放页侧栏保留当前视频上下文。
 
 | 界面 | 用户能做什么 |
 | --- | --- |
 | 对话 | 直接提问、交代目标、收到提醒、查看原话、查证和确认草稿。主对话保留连续消息，新话题可另开对话 |
 | 任务 | 查看关注范围、最近检查和授权状态，修改范围、暂停、恢复或撤销授权 |
-| 动态 | 回看发现、处理记录和回访，点击回到对应内容 |
+| 动态 | 查看最近的检查记录，按需手动检查 |
 
 对话为主，任务和动态放在侧栏。普通用户无需选择模式、创建任务或授予后台权限。设置集中管理个人偏好、记忆和授权。桌面优先，窄屏保留基本操作。工具名、令牌消耗和内部调度信息留在诊断界面。
 
@@ -33,14 +33,11 @@
 
 ### 当前工作顺序
 
-| 阶段 | 交付与验收 |
-| --- | --- |
-| 可并行启动 | [#119](https://github.com/Hanaroku152/EchoFrame/issues/119) 拆分目标和授权，保留旧数据与匿名身份。[#185](https://github.com/Hanaroku152/EchoFrame/issues/185) 首页直达、桌面阅读和跨会话待办，承接 #122 |
-| 可靠性 | [#182](https://github.com/Hanaroku152/EchoFrame/issues/182) 承接 #120 的检查与恢复，验证反馈去向和提醒质量。[#184](https://github.com/Hanaroku152/EchoFrame/issues/184) 串联发现、行动与发布回执。[#183](https://github.com/Hanaroku152/EchoFrame/issues/183) 验证工具循环和预算 |
-| 发布判断 | [#178](https://github.com/Hanaroku152/EchoFrame/issues/178) 汇总工程验收，[#186](https://github.com/Hanaroku152/EchoFrame/issues/186) 跑双服务与固定 24 题。#179 已完成诊断，仍需验证真实链路 |
-| 试用 | [#110](https://github.com/Hanaroku152/EchoFrame/issues/110) 跟踪留出样本 #116 与静默试用 #123。未通过试用前不向真实用户开放主动提醒 |
+1. [处理与回访 #184](https://github.com/Hanaroku152/EchoFrame/issues/184)
+2. [长期跟进 #182](https://github.com/Hanaroku152/EchoFrame/issues/182)
+3. [重跑 24 题并给出发布结论 #186](https://github.com/Hanaroku152/EchoFrame/issues/186)
 
-通用内核 #109、全站改版 #48、工程治理 #80 和评论节时试点 #188 分别跟踪。
+[真实试用 #123](https://github.com/Hanaroku152/EchoFrame/issues/123) 已跳过，合成样本不能证明真实创作者的使用效果。
 
 ## 创作者功能先服务谁
 
