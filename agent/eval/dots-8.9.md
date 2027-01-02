@@ -1,6 +1,6 @@
 # Echo Dots 8.9 小型验收集
 
-[24 题 CSV](dots-8.9.csv) · 对应 #166 · v1 · [首轮验收记录](baselines/dots-8.9.md) · [9.1 默认路由复测](baselines/dots-9.1.md)（分层验证，尚未通过全链路验收）
+[24 题 CSV](dots-8.9.csv) · 对应 #166 · v1 · [首轮验收记录](baselines/dots-8.9.md) · [9.1 默认路由复测](baselines/dots-9.1.md) · [#186 回归核对与发布结论](baselines/dots-186.md)（分层验证，尚未通过真实模型全链路验收）
 
 每行是一个独立场景，多轮操作合计一题。每题重置数据，按 setup、stimulus、followup 顺序执行。只把用户原话或相应操作交给系统，预期、禁项和分组不进入模型输入。主评对象按核心断言区分，系统题也可能调用模型。
 
