@@ -112,7 +112,7 @@
       <input id="goal-objective" maxlength="500" v-model="objective" placeholder="例如，新手在哪一步卡住了" @input="consent = false" />
       <p v-if="!accountConsented">首次启用说明：Echo-Dots 会继承当前账号权限并逐视频校验归属，读取所选视频的评论、父评论、弹幕原文片段及播放位置，连同关注重点发送给 {{ consentProvider }} 模型服务以归纳观众问题。公开回复或发布仍须你单独确认；暂停或撤销可阻止后续读取，已发送的数据无法收回。</p>
       <p v-else>将继承当前账号的跟进权限并校验该视频归属，无需重复签署或 30 天续签；公开回复或发布仍须单独确认。</p>
-      <label v-if="draftRun"><input type="checkbox" v-model="automatic" @change="if (!accountConsented) consent = false" /> 同时开启自动检查，每 15 分钟检查一次</label>
+      <label v-if="draftRun"><input type="checkbox" v-model="automatic" @change="!accountConsented && (consent = false)" /> 同时开启自动检查，每 15 分钟检查一次</label>
       <label v-if="!accountConsented"><input type="checkbox" v-model="consent" required /> 我已知晓模型接收方（{{ consentProvider }}）和数据用途，确认首次启用</label>
       <div class="actions">
         <el-button native-type="submit" type="primary" :disabled="busy || sessionPending || (!accountConsented && !consent) || !video">开始关注</el-button>
