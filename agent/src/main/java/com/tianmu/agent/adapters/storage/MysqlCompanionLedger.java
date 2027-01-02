@@ -60,6 +60,8 @@ public final class MysqlCompanionLedger {
                 fingerprint=IF(incoming.revision>agent_companion_evidence.revision,NULL,agent_companion_evidence.fingerprint),
                 skip_count=IF(incoming.revision>agent_companion_evidence.revision,0,agent_companion_evidence.skip_count),
                 retry_after=IF(incoming.revision>agent_companion_evidence.revision,NULL,agent_companion_evidence.retry_after),
+                retry_count=IF(incoming.revision>agent_companion_evidence.revision,0,agent_companion_evidence.retry_count),
+                retry_exhausted=IF(incoming.revision>agent_companion_evidence.revision,FALSE,agent_companion_evidence.retry_exhausted),
                 batch_id=IF(incoming.revision>agent_companion_evidence.revision,NULL,agent_companion_evidence.batch_id),
                 finding_id=IF(incoming.revision>agent_companion_evidence.revision,NULL,agent_companion_evidence.finding_id),
                 viewer_hash=IF(incoming.revision>agent_companion_evidence.revision,incoming.viewer_hash,agent_companion_evidence.viewer_hash),

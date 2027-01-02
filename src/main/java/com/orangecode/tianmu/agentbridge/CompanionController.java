@@ -17,6 +17,12 @@ import java.time.*;
 @RestController
 @ConditionalOnProperty(name={"agent.bridge.enabled","companion.enabled"}, havingValue="true")
 public class CompanionController {
+    public static final String CURRENT_CONSENT_VERSION = "feedback-deepseek-v1";
+    public static final String NATIVE_EXPIRES_AT = "9999-12-31 23:59:59.000000";
+    private static final String CONSENT_PROVIDER = "DeepSeek";
+    private static final String CONSENT_DATA_USAGE = "读取你所选视频的评论、父评论、弹幕原文片段、弹幕播放位置及关注重点，仅用于归纳观众问题与提醒；不会自动公开回复或发布。";
+    public record ConsentStatus(boolean consented, String requiredVersion, String acceptedVersion, String provider, String dataUsage) {}
+    public record ConsentAccept(String version) {}
     public record Goal(UUID id, String video, String title, String state, long version, String expiresUtc,String objective) {}
     public record Create(long video, boolean consent,String objective) {
         public Create(long video,boolean consent) { this(video,consent,""); }
@@ -50,6 +56,41 @@ public class CompanionController {
         secret = token.getBytes(StandardCharsets.UTF_8);
     }
 
+    @GetMapping("/creator/companion/consent")
+    public ConsentStatus consentStatus() {
+        String accepted = acceptedConsentVersion(user.requireUserId());
+        return new ConsentStatus(CURRENT_CONSENT_VERSION.equals(accepted), CURRENT_CONSENT_VERSION,
+                accepted, CONSENT_PROVIDER, CONSENT_DATA_USAGE);
+    }
+
+    @PostMapping("/creator/companion/consent")
+    @Transactional
+    public ConsentStatus acceptConsent(@RequestBody(required = false) ConsentAccept request) {
+        if (request != null && request.version() != null && !request.version().isBlank()
+                && !CURRENT_CONSENT_VERSION.equals(request.version().strip()))
+            throw new BridgeException("CONSENT_VERSION_MISMATCH", 400);
+        long owner = user.requireUserId();
+        recordAccountConsent(owner);
+        return new ConsentStatus(true, CURRENT_CONSENT_VERSION, CURRENT_CONSENT_VERSION,
+                CONSENT_PROVIDER, CONSENT_DATA_USAGE);
+    }
+
+    private String acceptedConsentVersion(long owner) {
+        var rows = db.queryForList("""
+                SELECT consent_version FROM companion_account_consent
+                WHERE tenant_id=? AND owner_id=?
+                """, String.class, config.tenantId(), owner);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private void recordAccountConsent(long owner) {
+        db.update("""
+                INSERT INTO companion_account_consent(tenant_id,owner_id,consent_version,accepted_at)
+                VALUES(?,?,?,UTC_TIMESTAMP(6))
+                ON DUPLICATE KEY UPDATE consent_version=VALUES(consent_version),accepted_at=UTC_TIMESTAMP(6)
+                """, config.tenantId(), owner, CURRENT_CONSENT_VERSION);
+    }
+
     @GetMapping("/creator/companion")
     public List<Goal> list() {
         return db.query("""
@@ -78,29 +119,33 @@ public class CompanionController {
     public UUID create(@PathVariable UUID id,@RequestBody Create request) {
         long owner = user.requireUserId();
         String objective = checked(request.objective());
-        if (!request.consent() || request.video() <= 0) throw new BridgeException("CONSENT_REQUIRED",400);
+        if (request.video() <= 0) throw new BridgeException("CONSENT_REQUIRED",400);
+        boolean alreadyConsented = CURRENT_CONSENT_VERSION.equals(acceptedConsentVersion(owner));
+        if (!alreadyConsented && !request.consent()) throw new BridgeException("CONSENT_REQUIRED",400);
         try {
             if (db.update("""
                     INSERT INTO companion_goal(goal_id,tenant_id,owner_id,video_id,expires_at)
-                    SELECT ?,?,user_id,video_id,UTC_TIMESTAMP(6)+INTERVAL 30 DAY
+                    SELECT ?,?,user_id,video_id,?
                     FROM video WHERE user_id=? AND video_id=? AND is_delete=0
-                    """, id.toString(), config.tenantId(), owner, request.video()) != 1) throw missing();
+                    """, id.toString(), config.tenantId(), NATIVE_EXPIRES_AT, owner, request.video()) != 1) throw missing();
         } catch (org.springframework.dao.DuplicateKeyException duplicate) {
             if (db.queryForList("""
                     SELECT goal_id FROM companion_goal WHERE goal_id=? AND tenant_id=? AND owner_id=? AND video_id=?
                     """,id.toString(),config.tenantId(),owner,request.video()).isEmpty()) throw missing();
+            if (!alreadyConsented) recordAccountConsent(owner);
             return id;
         }
         String grant = UUID.randomUUID().toString();
         if (db.update("""
                 INSERT INTO companion_grant(watch_id,grant_id,consent_version,expires_at,revoked)
-                SELECT goal_id,?,'feedback-deepseek-v1',expires_at,false
+                SELECT goal_id,?,?,expires_at,false
                 FROM companion_goal WHERE goal_id=? AND tenant_id=? AND owner_id=?
-                """,grant,id.toString(),config.tenantId(),owner)!=1) throw missing();
+                """,grant,CURRENT_CONSENT_VERSION,id.toString(),config.tenantId(),owner)!=1) throw missing();
         db.update("""
                 INSERT INTO companion_objective(objective_id,watch_id,revision,state,current_grant_id,objective)
                 VALUES (?,?,1,'ACTIVE',?,?)
                 """,UUID.randomUUID().toString(),id.toString(),grant,objective);
+        if (!alreadyConsented) recordAccountConsent(owner);
         return id;
     }
 
@@ -116,22 +161,23 @@ public class CompanionController {
                 UPDATE companion_goal g JOIN companion_objective o ON o.watch_id=g.goal_id
                 JOIN companion_grant a ON a.watch_id=g.goal_id AND a.grant_id=o.current_grant_id
                 JOIN video v ON v.video_id=g.video_id AND v.user_id=g.owner_id AND v.is_delete=0
-                SET a.revoked=true,a.version=a.version+1,g.version=g.version+1,g.expires_at=UTC_TIMESTAMP(6)+INTERVAL 30 DAY
+                SET a.revoked=true,a.version=a.version+1,g.version=g.version+1,g.expires_at=?
                 WHERE g.goal_id=? AND g.tenant_id=? AND g.owner_id=? AND g.version=? AND o.revision=g.version
                 AND g.state IN ('ACTIVE','PAUSED') AND o.state=g.state AND NOT a.revoked
                 AND LEAST(g.expires_at,a.expires_at)<=UTC_TIMESTAMP(6)
-                """,watch,config.tenantId(),owner,request.version())==0) throw missing();
+                """,NATIVE_EXPIRES_AT,watch,config.tenantId(),owner,request.version())==0) throw missing();
         db.update("""
                 INSERT INTO companion_grant(watch_id,grant_id,consent_version,expires_at,revoked)
-                SELECT goal_id,?,'feedback-deepseek-v1',expires_at,false FROM companion_goal WHERE goal_id=?
-                """,grant,watch);
+                SELECT goal_id,?,?,expires_at,false FROM companion_goal WHERE goal_id=?
+                """,grant,CURRENT_CONSENT_VERSION,watch);
         if (db.update("UPDATE companion_objective SET current_grant_id=?,revision=revision+1 WHERE watch_id=?",
                 grant,watch)!=1) throw missing();
+        recordAccountConsent(owner);
     }
 
     @PostMapping("/creator/companion/{id}/objective")
     @Transactional
-    public void edit(@PathVariable UUID id,@RequestBody Edit edit) {
+    public long edit(@PathVariable UUID id,@RequestBody Edit edit) {
         if (edit.objective()==null) throw new BridgeException("INVALID_OBJECTIVE",400);
         if (db.update("""
                 UPDATE companion_goal g JOIN companion_objective o ON o.watch_id=g.goal_id
@@ -142,6 +188,7 @@ public class CompanionController {
                 AND LEAST(g.expires_at,a.expires_at)>UTC_TIMESTAMP(6)
                 """,checked(edit.objective()),id.toString(),config.tenantId(),user.requireUserId(),edit.version())==0)
             throw missing();
+        return edit.version() + 1;
     }
 
     @PostMapping("/creator/companion/{id}")

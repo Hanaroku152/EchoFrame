@@ -51,6 +51,30 @@ public final class MysqlCompanionSchedule {
         });
     }
 
+    /** Preserve auto-check preference across an objective edit while fencing any in-flight lease on the old version. */
+    public void preservePreference(Goal previous, long nextVersion) {
+        if (nextVersion <= previous.version()) throw new IllegalArgumentException("Version must advance");
+        tx.executeWithoutResult(s -> {
+            String id = previous.id().toString();
+            var rows = db.query("""
+                    SELECT goal_version, next_due IS NOT NULL FROM agent_companion_timer
+                    WHERE goal_id=? AND tenant_id=? AND owner_user_id=? AND video_id=? FOR UPDATE
+                    """, (rs, i) -> new long[]{rs.getLong(1), rs.getBoolean(2) ? 1L : 0L},
+                    id, previous.tenant(), previous.user(), previous.video());
+            if (rows.isEmpty()) return;
+            long currentVersion = rows.get(0)[0];
+            if (currentVersion != previous.version()) return;
+            boolean active = rows.get(0)[1] == 1L;
+            db.update("DELETE FROM agent_companion_event WHERE goal_id=?", id);
+            if (active) {
+                db.update("UPDATE agent_companion_timer SET goal_version=?,next_due=UTC_TIMESTAMP(6) WHERE goal_id=?",
+                        nextVersion, id);
+            } else {
+                db.update("UPDATE agent_companion_timer SET goal_version=? WHERE goal_id=?", nextVersion, id);
+            }
+        });
+    }
+
     public void enqueue() {
         tx.executeWithoutResult(s -> {
             var due = db.queryForList("""

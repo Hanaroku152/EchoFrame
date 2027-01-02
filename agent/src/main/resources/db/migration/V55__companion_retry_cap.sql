@@ -1,0 +1,3 @@
+ALTER TABLE agent_companion_evidence
+    ADD COLUMN retry_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    ADD COLUMN retry_exhausted BOOLEAN NOT NULL DEFAULT FALSE;

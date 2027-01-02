@@ -16,6 +16,7 @@ import java.security.MessageDigest;
 
 /** A bounded pass over one authorized video. Text lives only for this request. */
 public final class MysqlCompanionChecks {
+    public static final int MAX_ITEM_RETRIES = 3;
     public record Row(long id, String text, String parent, Long playbackMs, String viewer) {
         String fingerprint() { return digest(null); }
         boolean matches(String stored,String oldViewer) {
@@ -222,12 +223,23 @@ public final class MysqlCompanionChecks {
                         reader.verify();
                         tx.executeWithoutResult(status -> {
                             lock(request);
-                            for (Key key : batch.keySet()) {
-                                db.update("UPDATE agent_companion_evidence SET retry_after=UTC_TIMESTAMP(6)+INTERVAL ? HOUR"+
-                                        SCOPE+"AND source=? AND video_id=? AND feedback_id=? AND revision=? AND batch_id IS NULL",
-                                        batch.size()==1 ? 24 : 0,tenant,user,goal,key.source().name(),video,key.feedback(),key.revision());
+                            if (batch.size() == 1) {
+                                Key key = batch.keySet().iterator().next();
+                                db.update("UPDATE agent_companion_evidence SET retry_count=retry_count+1,"
+                                        + "retry_exhausted=(retry_count>=?),"
+                                        + "retry_after=IF(retry_count>=?,NULL,UTC_TIMESTAMP(6)+INTERVAL 24 HOUR)"
+                                        + SCOPE + "AND source=? AND video_id=? AND feedback_id=? AND revision=? AND batch_id IS NULL",
+                                        MAX_ITEM_RETRIES, MAX_ITEM_RETRIES, tenant, user, goal,
+                                        key.source().name(), video, key.feedback(), key.revision());
+                            } else {
+                                for (Key key : batch.keySet()) {
+                                    db.update("UPDATE agent_companion_evidence SET retry_after=UTC_TIMESTAMP(6)"
+                                            + SCOPE + "AND source=? AND video_id=? AND feedback_id=? AND revision=? AND batch_id IS NULL",
+                                            tenant, user, goal, key.source().name(), video, key.feedback(), key.revision());
+                                }
                             }
                         });
+                        finish(request, "FORMAT_ERROR", count, remaining);
                         throw invalid;
                     }
                     return;
@@ -235,6 +247,8 @@ public final class MysqlCompanionChecks {
             }
             reader.verify();
             finish(request,outcome,scanned,total);
+        } catch (CompanionClassifier.InvalidBatch invalid) {
+            throw invalid;
         } catch (RuntimeException ex) {
             finish(request,"FAILED",0,0);
             throw ex;
@@ -252,7 +266,7 @@ public final class MysqlCompanionChecks {
         tx.executeWithoutResult(s -> {
             if (!"FAILED".equals(outcome)) {
                 lock(request);
-                reader.complete();
+                if (!"FORMAT_ERROR".equals(outcome)) reader.complete();
             }
             if (db.update("UPDATE agent_companion_scan SET running=NULL,deadline=NULL"+SCOPE+"AND running=?",
                     tenant,user,goal,request)==1)
@@ -269,9 +283,9 @@ public final class MysqlCompanionChecks {
         if (rows.size()>100) throw new IllegalArgumentException("Invalid page");
         long end = rows.size()==100 ? rows.get(rows.size()-1).id() : Long.MAX_VALUE;
         Map<Long,Prior> existing = new HashMap<>();
-        db.query("SELECT feedback_id,revision,fingerprint,batch_id IS NULL AND finding_id IS NULL "+
-                "AND (retry_after IS NULL OR retry_after<=UTC_TIMESTAMP(6)),retry_after IS NOT NULL,viewer_hash,"+
-                "IF(finding_id IS NULL AND (skip_count<3 OR NOT(skip_version <=> ?)),batch_id,NULL) FROM agent_companion_evidence"+
+        db.query("SELECT feedback_id,revision,fingerprint,batch_id IS NULL AND finding_id IS NULL "
+                + "AND NOT retry_exhausted AND (retry_after IS NULL OR retry_after<=UTC_TIMESTAMP(6)),retry_after IS NOT NULL,viewer_hash,"
+                + "IF(finding_id IS NULL AND (skip_count<3 OR NOT(skip_version <=> ?)),batch_id,NULL) FROM agent_companion_evidence"+
                 SCOPE+"AND source=? AND video_id=? AND feedback_id>? AND feedback_id<=? FOR UPDATE",
                 r -> { existing.put(r.getLong(1),new Prior(r.getLong(2),r.getString(3),r.getBoolean(4),r.getBoolean(5),r.getString(6),r.getString(7))); },
                 CompanionClassifier.VERSION,tenant,user,goal,source.name(),video,after,end);
