@@ -62,7 +62,7 @@
             <details v-if="detail.actions?.length" class="history">
               <summary>最近处理 · {{ actionLabel(detail.actions[0]) }}</summary>
               <router-link v-for="entry in detail.actions" :key="entry.runId"
-                :to="{ name: route.name === 'Companion' ? 'Companion' : 'AgentWorkspace', query: { runId: entry.runId, videoId: goal.video } }">
+                :to="{ name: 'Companion', query: { runId: entry.runId, videoId: goal.video } }">
                 {{ actionLabel(entry) }} · 查看对话
               </router-link>
             </details>
@@ -153,7 +153,7 @@ import { companionCheck, companionGoals, companionInbox, handleFinding } from '@
 
 function actionLabel({ action, status, draftState }) {
   const kind = { CHECK: '查证', COMMENT: '作者评论', DANMAKU: '作者弹幕' }[action]
-  const draft = { DRAFT: '草稿待确认', PUBLISHING: '发送结果待核对', PUBLISHED: '已发送' }[draftState]
+  const draft = { DRAFT: '草稿待确认', PUBLISHING: '发送结果待核对', PUBLISHED: '已发送', CANCELLED: '草稿已取消' }[draftState]
   const result = { SUCCEEDED: action === 'CHECK' ? '已完成' : '未生成草稿', NEEDS_INPUT: '待补充', FAILED: '未完成', CANCELLED: '已取消', WAITING_OPERATION: '待确认' }[status]
   return kind + ' · ' + (draft || result || '进行中')
 }
@@ -346,7 +346,7 @@ async function handle(goal,id) {
     const runId = await handleFinding(goal, id, action.value, requestId.value, note.value, signal)
     if (signal.aborted) return
     if (runId) {
-      await router.push({ name: route.name === 'Companion' ? 'Companion' : 'AgentWorkspace', query: { runId, videoId: goal.video } })
+      await router.push({ name: 'Companion', query: { runId, videoId: goal.video } })
       handling.value = false
       opened.value = ''
       requestId.value = ''

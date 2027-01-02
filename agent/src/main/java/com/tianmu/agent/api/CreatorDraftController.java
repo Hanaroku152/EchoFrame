@@ -35,4 +35,14 @@ public final class CreatorDraftController {
                                                @RequestBody Confirmation body) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.confirm(runId, body.videoId(), body.version(), body.items(), access(runId, auth)));
     }
+    @PostMapping("/cancel")
+    public ResponseEntity<CreatorDraft> cancel(@PathVariable UUID runId, @RequestHeader(value="Authorization", required=false) String auth,
+                                              @RequestBody Confirmation body) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.cancel(runId, body.videoId(), body.version(), access(runId, auth)));
+    }
+    @PostMapping("/retry")
+    public ResponseEntity<CreatorDraft> retry(@PathVariable UUID runId, @RequestHeader(value="Authorization", required=false) String auth,
+                                             @RequestBody Confirmation body) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.retry(runId, body.videoId(), body.version(), body.items(), access(runId, auth)));
+    }
 }
