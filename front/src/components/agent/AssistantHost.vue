@@ -5,7 +5,7 @@
     <template v-else>
       <p v-if="capabilityError" class="assistant-access-note" role="alert">{{ capabilityError }} <button @click="refreshCapabilities">重试</button></p>
       <p v-else-if="!pages && pageVideo && !readable && !checking" class="assistant-access-note">当前视频不可供助手读取，可继续通用对话。</p>
-      <AgentWorkspace v-if="mounted && route.name !== 'Companion'" :key="ownerKey" managed :embedded="!fullPage" :creator="creator" :context-pending="checking || !!capabilityError" :video-title="pageMetadata.title || ''" :playback-ms="pageMetadata.playbackMs" :video-id="readable ? pageVideo : ''" @close="closeDrawer(true)" @expand="expandToStandalone" />
+      <AgentWorkspace v-if="mounted && allowedPage" :key="ownerKey" managed :embedded="!fullPage" :creator="creator" :context-pending="checking || !!capabilityError" :video-title="pageMetadata.title || ''" :playback-ms="pageMetadata.playbackMs" :video-id="readable ? pageVideo : ''" @close="closeDrawer(true)" @expand="expandToStandalone" />
     </template>
   </section></Transition>
 </template>
