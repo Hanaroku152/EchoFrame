@@ -46,7 +46,7 @@
   },
   {
     "id": "preparation.understanding",
-    "version": "1.9.0",
+    "version": "1.10.0",
     "path": "preparation/understanding.md"
   },
   {
@@ -61,7 +61,7 @@
   },
   {
     "id": "harness.system",
-    "version": "7.1.0",
+    "version": "7.2.0",
     "path": "harness/system.md"
   },
   {

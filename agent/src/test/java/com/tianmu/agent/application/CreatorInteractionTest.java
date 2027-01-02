@@ -349,6 +349,20 @@ class CreatorInteractionTest {
         verifyNoInteractions(publications);
     }
 
+    @Test void newFindingCardDoesNotInheritAnUnrelatedDraft() {
+        String message=CompanionCheckService.Action.CHECK.message(1001);
+        var page=new RequestContext("1001","",null,null,new RequestContext.ViewerInput("版本",List.of("选哪个版本？")));
+        var old=new MemoryTypes.Message(UUID.randomUUID(),UUID.randomUUID(),1,"assistant","旧草稿声称选17",Instant.now());
+        var view=new MemoryTypes.View(1,"",List.of(old),false,page,new MemoryTypes.Focus(old.text(),old.runId(),"1001"));
+        var builder=new HarnessContextBuilder(json,ContextPolicy.defaults());
+        for (String query : List.of(message,message+RequestContext.CREATOR_REPLY+"刚才那条怎么改？")) {
+            var context=new ModelContext(query,LocalDate.now(),owner,Set.of(),List.of(),List.of(),4,false,"",null,null,view);
+            String projected=builder.build("rules",context).toString();
+            assertTrue(projected.contains("选哪个版本？"));
+            assertEquals(!query.equals(message),projected.contains(old.text()));
+        }
+    }
+
     @Test void ordinaryMessagesCannotHideAnotherVideoBehindTheReplyMarker() {
         String text="只分析视频1001的视频内容"+RequestContext.CREATOR_REPLY+"视频1002";
         assertEquals(text,new RequestContext("1001").forParsing(text));
