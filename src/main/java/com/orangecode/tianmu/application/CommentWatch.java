@@ -292,6 +292,8 @@ public class CommentWatch {
     public record PendingImpact(int activePendingCount) {}
     public record StopResult(String state, int preservedPendingCount, int activeBatchCount) {}
     public record RetryResult(String commentId, String state, String replyId) {}
+    public record DeliveryStatus(String commentId, String state, String replyId, String approvedText) {}
+    public record RetractResult(String commentId, String state, int deletedReplyCount, boolean alreadyRetracted) {}
     public record AdoptionSummary(int directAdoptedCount, int editedAdoptedCount, int draftDismissedCount,
                                   int denominator, Double directAdoptionRate, Double editedAdoptionRate,
                                   Double dismissedRate, boolean sampleInsufficient) {}
@@ -337,6 +339,7 @@ public class CommentWatch {
         }
     }
     private record Approval(String state, String category, String text, Long replyId, int attempts, LocalDateTime sendAfter) {}
+    private record ReplyOwnerRow(long videoId, long parentCommentId, long userId) {}
     private record RawItem(long commentId, String content, String state, String category,
                            String draft, String approvedText, Long replyId,
                            int sendAttempts, LocalDateTime sendAfter,
@@ -996,6 +999,8 @@ public class CommentWatch {
         request.setUserId(actor);
         request.setContent(trimmed);
         CommentResponse resp = comments.createAuthorComment(request, replyId);
+        db.update("UPDATE comment_watch_item SET state='INVALID',send_after=NULL WHERE video_id=? AND comment_id=? AND state='APPROVED'",
+                videoId, commentId);
         String createdAt = (resp != null && resp.getCreateTime() != null)
             ? resp.getCreateTime().toInstant().toString()
             : formatUtc(now());
@@ -1447,6 +1452,53 @@ public class CommentWatch {
         return new RetryResult(Long.toString(commentId), "APPROVED", Long.toString(replyId));
     }
 
+    // 历史按原评论编号分页。直接查本次提交的记录，避免旧评论发出后在首页找不到。
+    public DeliveryStatus deliveryStatus(long actor, long videoId, long commentId) {
+        requireFeature();
+        requireOwner(videoId, actor, false);
+        return db.query("""
+            SELECT i.state,i.reply_id,i.approved_text FROM comment_watch_item i
+            JOIN comment_watch_plan p ON p.video_id=i.video_id
+            WHERE i.video_id=? AND i.comment_id=? AND p.owner_id=?
+            """, (r, n) -> new DeliveryStatus(Long.toString(commentId), r.getString(1),
+                r.getString(2), r.getString(3)), videoId, commentId, actor)
+            .stream().findFirst().orElseThrow(CommentWatch::missing);
+    }
+
+    @Transactional
+    public RetractResult retract(long actor, long videoId, long commentId) {
+        requireFeature();
+        Video video = requireOwner(videoId, actor, true);
+        Approval item = approval(videoId, commentId);
+        if (item == null) throw missing();
+        if ("RETRACTED".equals(item.state())) {
+            return new RetractResult(Long.toString(commentId), "RETRACTED", 0, true);
+        }
+        if (!"SENT".equals(item.state())) {
+            throw operation("只有已经发出的值守回复支持删除");
+        }
+        if (item.replyId() == null) throw operation("找不到这条值守回复，暂时无法删除");
+
+        List<ReplyOwnerRow> replies = db.query("""
+            SELECT video_id,parent_comment_id,user_id FROM comment WHERE comment_id=? FOR UPDATE
+            """, (r, n) -> new ReplyOwnerRow(r.getLong(1), r.getLong(2), r.getLong(3)), item.replyId());
+        int deletedReplyCount = 0;
+        if (!replies.isEmpty()) {
+            ReplyOwnerRow reply = replies.get(0);
+            if (reply.videoId() != videoId || reply.parentCommentId() != commentId || reply.userId() != video.ownerId()) {
+                throw operation("这条值守回复已发生变化，无法删除");
+            }
+            deletedReplyCount = comments.deleteCreatorReply(actor, videoId, item.replyId());
+        }
+
+        int updated = db.update("""
+            UPDATE comment_watch_item SET state='RETRACTED',send_after=NULL
+            WHERE video_id=? AND comment_id=? AND state='SENT' AND reply_id=?
+            """, videoId, commentId, item.replyId());
+        if (updated != 1) throw operation("值守记录已发生变化，请刷新后重试");
+        return new RetractResult(Long.toString(commentId), "RETRACTED", deletedReplyCount, false);
+    }
+
     public AdoptionSummary adoptionSummary(long actor, Long videoId, String range) {
         if (!inbox.enabled()) {
             return new AdoptionSummary(0, 0, 0, 0, null, null, null, true);
@@ -1463,9 +1515,11 @@ public class CommentWatch {
         };
 
         StringBuilder sql = new StringBuilder("""
-            SELECT i.state,
-                   """ + CommentWatchMonitor.DIRECT_MATCH_SQL + """
-                    AS direct_match
+            SELECT COALESCE(SUM(CASE WHEN i.state IN ('SENT','APPROVED') AND (""" + CommentWatchMonitor.DIRECT_MATCH_SQL + """
+                    ) <> 0 THEN 1 ELSE 0 END), 0) AS direct_cnt,
+                   COALESCE(SUM(CASE WHEN i.state IN ('SENT','APPROVED') AND (""" + CommentWatchMonitor.DIRECT_MATCH_SQL + """
+                    ) = 0 THEN 1 ELSE 0 END), 0) AS edited_cnt,
+                   COALESCE(SUM(CASE WHEN i.state='DISMISSED' THEN 1 ELSE 0 END), 0) AS dismissed_cnt
             FROM comment_watch_item i
             JOIN comment_watch_plan p ON p.video_id=i.video_id
             LEFT JOIN comment c ON c.comment_id=i.comment_id AND c.video_id=i.video_id
@@ -1482,17 +1536,9 @@ public class CommentWatch {
             args.add(cutoff);
         }
 
-        int[] counters = new int[3]; // 0=direct, 1=edited, 2=dismissed
-        db.query(sql.toString(), rs -> {
-            String state = rs.getString("state");
-            if ("DISMISSED".equals(state)) {
-                counters[2]++;
-            } else if (rs.getInt("direct_match") != 0) {
-                counters[0]++;
-            } else {
-                counters[1]++;
-            }
-        }, args.toArray());
+        int[] counters = db.query(sql.toString(), (rs, n) -> new int[]{
+            rs.getInt("direct_cnt"), rs.getInt("edited_cnt"), rs.getInt("dismissed_cnt")
+        }, args.toArray()).stream().findFirst().orElse(new int[3]);
 
         int direct = counters[0];
         int edited = counters[1];
@@ -1574,7 +1620,7 @@ public class CommentWatch {
         if (!state.enabled() || state.since() == null) {
             return false;
         }
-        LocalDateTime threshold = offsetSeconds == 0 ? state.since() : state.since().plusSeconds(offsetSeconds);
+        LocalDateTime threshold = utcToStorage(state.since());
         Integer matched = db.queryForObject("""
             SELECT COUNT(*) FROM video
             WHERE video_id=? AND user_id=? AND status=2 AND is_delete=0 AND create_time >= ?
@@ -2427,7 +2473,7 @@ public class CommentWatch {
                 COALESCE(SUM(CASE WHEN t.state='FAILED' AND t.has_owner_reply=0 THEN 1 ELSE 0 END), 0) AS failed_cnt,
                 COALESCE(SUM(CASE WHEN t.state='REVIEW' AND t.category='MANUAL' AND t.has_owner_reply=0 THEN 1 ELSE 0 END), 0) AS manual_cnt,
                 COALESCE(SUM(CASE WHEN t.state='REVIEW' AND t.category IN ('SUGGESTED','THANKS') AND t.has_owner_reply=0 THEN 1 ELSE 0 END), 0) AS draft_cnt,
-                COALESCE(SUM(CASE WHEN t.state IN ('SENT','DISMISSED','INVALID','APPROVED') THEN 1 ELSE 0 END), 0) AS history_cnt,
+                COALESCE(SUM(CASE WHEN t.state IN ('SENT','RETRACTED','DISMISSED','INVALID','APPROVED') THEN 1 ELSE 0 END), 0) AS history_cnt,
                 COALESCE(SUM(CASE WHEN t.state='PENDING' THEN 1 ELSE 0 END), 0) AS pending_cnt,
                 COALESCE(SUM(CASE WHEN t.state='REVIEW' AND t.category='MANUAL' AND t.primary_reason='CHAT' AND t.has_owner_reply=0 THEN 1 ELSE 0 END), 0) AS chat_cnt,
                 COALESCE(SUM(CASE WHEN t.state IN ('REVIEW','FAILED') AND t.has_owner_reply=1 THEN 1 ELSE 0 END), 0) AS player_replied_cnt
@@ -2513,9 +2559,10 @@ public class CommentWatch {
             case "history" -> {
                 String hf = (historyFilter == null || historyFilter.isBlank()) ? "all" : historyFilter.strip().toLowerCase(Locale.ROOT);
                 switch (hf) {
-                    case "all" -> sql.append(" AND i.state IN ('SENT','DISMISSED','INVALID','APPROVED')");
+                    case "all" -> sql.append(" AND i.state IN ('SENT','RETRACTED','DISMISSED','INVALID','APPROVED')");
                     case "pending_send" -> sql.append(" AND i.state='APPROVED'");
                     case "sent" -> sql.append(" AND i.state='SENT'");
+                    case "retracted" -> sql.append(" AND i.state='RETRACTED'");
                     case "dismissed" -> sql.append(" AND i.state='DISMISSED' AND (i.primary_reason IS NULL OR i.primary_reason NOT IN ('AUTO_AT_CHAT','FAST_PRAISE_IGNORE'))");
                     case "auto_filtered" -> sql.append(" AND i.state='DISMISSED' AND i.primary_reason IN ('AUTO_AT_CHAT','FAST_PRAISE_IGNORE')");
                     case "invalid" -> sql.append(" AND i.state='INVALID'");
@@ -2648,17 +2695,16 @@ public class CommentWatch {
     }
 
     private Approval approval(long videoId, long commentId) {
-        Long ownerVideoId = db.queryForList(
-            "SELECT video_id FROM comment_watch_item WHERE comment_id=?",
-            Long.class, commentId).stream().findFirst().orElse(null);
-        if (ownerVideoId == null || ownerVideoId != videoId) {
-            return null;
-        }
+        record ApprovalRow(long videoId, Approval approval) {}
         return db.query("""
-            SELECT state,category,approved_text,reply_id,send_attempts,send_after FROM comment_watch_item WHERE video_id=? AND comment_id=? FOR UPDATE
-            """, (r, n) -> new Approval(r.getString(1), r.getString(2), r.getString(3), r.getObject(4, Long.class),
-                r.getInt(5), r.getObject(6, LocalDateTime.class)),
-            videoId, commentId).stream().findFirst().orElse(null);
+            SELECT video_id,state,category,approved_text,reply_id,send_attempts,send_after FROM comment_watch_item WHERE comment_id=? FOR UPDATE
+            """, (r, n) -> new ApprovalRow(r.getLong(1),
+                new Approval(r.getString(2), r.getString(3), r.getString(4), r.getObject(5, Long.class),
+                    r.getInt(6), r.getObject(7, LocalDateTime.class))),
+            commentId).stream()
+            .filter(row -> row.videoId() == videoId)
+            .map(ApprovalRow::approval)
+            .findFirst().orElse(null);
     }
 
     private LocalDateTime allocateUniqueGraceEnd(long videoId, LocalDateTime baseNow) {

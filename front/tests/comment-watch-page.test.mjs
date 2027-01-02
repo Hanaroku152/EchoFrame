@@ -285,7 +285,9 @@ test('commentWatch API client preserves 64-bit String IDs, AbortSignal, and maps
   await api.fetchCommentWatchPendingImpact(vid, opts)
   await api.stopVideoCommentWatch(vid, opts)
   await api.retryCommentWatchItem(vid, cid, '重试正文', opts)
-  assert.equal(calls.length, 18)
+  await api.retractCommentWatchItem(vid, cid, opts)
+  await api.fetchCommentWatchDelivery(vid, cid, opts)
+  assert.equal(calls.length, 20)
   for (const call of calls) {
     assert.equal(call.signal, controller.signal)
     assert.equal(call.authUserId, '1888888888888888001')
@@ -297,6 +299,8 @@ test('commentWatch API client preserves 64-bit String IDs, AbortSignal, and maps
   assert.equal(calls[12].data.items[0].commentId, cid)
   assert.equal(calls[13].data.commentIds[0], cid)
   assert.equal(calls[14].data.commentIds[0], cid)
+  assert.equal(calls[18].url, '/creator/videos/' + vid + '/comment-watch/items/' + cid + '/retract')
+  assert.equal(calls[18].method, 'POST')
 
   const watchController = fs.readFileSync(
     new URL('../../src/main/java/com/orangecode/tianmu/controller/CommentWatchController.java', import.meta.url),
@@ -306,6 +310,7 @@ test('commentWatch API client preserves 64-bit String IDs, AbortSignal, and maps
     new URL('../../src/main/java/com/orangecode/tianmu/controller/CreatorWorkspaceController.java', import.meta.url),
     'utf8'
   )
+  assert.match(watchController, /retract/)
 
   const expectedMappings = [
     [workspaceController, '@RequestMapping("/creator")', '@GetMapping("/videos")', '/creator/videos', 'GET'],
@@ -326,6 +331,8 @@ test('commentWatch API client preserves 64-bit String IDs, AbortSignal, and maps
     [watchController, '@RequestMapping("/creator")', '@GetMapping("/videos/{videoId}/comment-watch/pending-impact")', `/creator/videos/${vid}/comment-watch/pending-impact`, 'GET'],
     [watchController, '@RequestMapping("/creator")', '@PostMapping("/videos/{videoId}/comment-watch/stop")', `/creator/videos/${vid}/comment-watch/stop`, 'POST'],
     [watchController, '@RequestMapping("/creator")', '@PostMapping("/videos/{videoId}/comment-watch/items/{commentId}/retry")', `/creator/videos/${vid}/comment-watch/items/${cid}/retry`, 'POST'],
+    [watchController, '@RequestMapping("/creator")', '@PostMapping("/videos/{videoId}/comment-watch/items/{commentId}/retract")', `/creator/videos/${vid}/comment-watch/items/${cid}/retract`, 'POST'],
+    [watchController, '@RequestMapping("/creator")', '@GetMapping("/videos/{videoId}/comment-watch/items/{commentId}/delivery")', `/creator/videos/${vid}/comment-watch/items/${cid}/delivery`, 'GET'],
   ]
 
   expectedMappings.forEach(([controllerSrc, baseMapping, annotation, expectedUrl, expectedMethod], index) => {
@@ -345,6 +352,168 @@ test('commentWatch API client preserves 64-bit String IDs, AbortSignal, and maps
 
   await api.batchDismissCommentWatch(vid, { commentIds: [cid], dismissChatAll: false }, opts)
   assert.deepEqual(calls.at(-1).data, { commentIds: [cid], dismissChatAll: false })
+})
+
+test('single reply receipts follow the server result and never retract a pending, closed or stale reply', async () => {
+  const env = installDomEnv()
+  const root = document.getElementById('root')
+  const originalTimer = globalThis.setInterval
+  const originalNow = Date.now
+  const hidden = Object.getOwnPropertyDescriptor(document, 'hidden')
+  let tick, app, now = originalNow()
+  Date.now = () => now
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+  globalThis.setInterval = (cb, ms) => {
+    if (ms === 1000) tick = cb
+    return undefined
+  }
+  try {
+    const video = Vue.ref('10')
+    const cid = '9007199254740993'
+    const calls = []
+    const result = { state: 'APPROVED', commentId: cid, replyId: '20270102000000123', approvedText: '最终发出的正文' }
+    let getResult = () => ({ data: { ...result } })
+    let failRetract = true
+    const api = loadApiModule(async (cfg) => {
+      calls.push(cfg)
+      if (cfg.url.endsWith('/delivery')) return getResult()
+      if (cfg.url.endsWith('/retract')) {
+        if (failRetract) throw new Error('撤回失败')
+        return { data: { state: 'RETRACTED', commentId: cid } }
+      }
+      if (cfg.method === 'POST') return { data: true }
+      return { data: {
+        available: true, published: true, state: 'ACTIVE', videoTitle: '测试作品', activeTab: 'draft',
+        counts: { draft: 1 }, activeBatches: [], page: 1,
+        items: [{ commentId: cid, state: 'REVIEW', content: '原评论', draft: '发送前的草稿', authorNickname: '一碗冰' }],
+      } }
+    })
+    const user = Vue.reactive({ isLogin: true, user: { userId: '1' } })
+    const page = loadVueSfc('../src/views/platform/children/CommentWatchPage.vue', {
+      vue: Vue, 'vue-router': { useRouter: () => ({ replace: () => Promise.resolve() }) },
+      '@/store/user': { useUserStore: () => user }, '@/api/commentWatch': api,
+    })
+    app = Vue.createApp({ render: () => Vue.h(page, { videoId: video.value }) })
+    app.mount(root)
+    await flushUi()
+    const send = async () => {
+      root.querySelector('.comment-row .btn-primary').click()
+      await flushUi()
+      assert.match(root.querySelector('.toast-delivery').textContent, /正在回复 一碗冰/)
+      assert.equal(root.querySelector('.receipt-retract'), null)
+    }
+    const poll = async () => { now += 5000; tick(); await flushUi() }
+    await send()
+    await poll()
+    assert.ok(calls.some((cfg) => cfg.url === `/creator/videos/10/comment-watch/items/${cid}/delivery`))
+    assert.equal(root.querySelector('.receipt-retract'), null, 'replyId can exist before delivery')
+    result.state = 'SENT'
+    await poll()
+    const button = root.querySelector('.receipt-retract')
+    assert.match(button.textContent, /撤回回复/)
+    button.click()
+    await flushUi()
+    assert.match(root.querySelector('[role="dialog"]').textContent, /一碗冰/)
+    assert.equal(root.querySelector('.retract-reply-preview').textContent, result.approvedText)
+    assert.equal(document.activeElement.textContent.trim(), '保留回复')
+    document.activeElement.click()
+    await flushUi()
+    assert.equal(calls.filter((c) => c.url.endsWith('/retract')).length, 0)
+    assert.equal(document.activeElement, button)
+    button.click()
+    await flushUi()
+    const confirm = root.querySelector('[role="dialog"] .btn-danger-outline')
+    confirm.click()
+    await flushUi()
+    assert.ok(root.querySelector('[role="dialog"] [role="alert"]'))
+    failRetract = false
+    confirm.click()
+    await flushUi()
+    assert.equal(root.querySelector('.receipt-retract'), null)
+    assert.equal(root.querySelector('[role="dialog"]'), null)
+    assert.match(root.querySelector('.toast-receipt').textContent, /已撤回回复/)
+    assert.equal(calls.filter((c) => c.url === `/creator/videos/10/comment-watch/items/${cid}/retract`).length, 2)
+
+    result.state = 'FAILED'
+    await send()
+    await poll()
+    assert.match(root.querySelector('.toast-delivery').textContent, /失败/)
+    assert.equal(root.querySelector('.receipt-retract'), null)
+    let resolveStatus
+    getResult = () => new Promise((resolve) => { resolveStatus = resolve })
+    await send()
+    await poll()
+    root.querySelector('.toast-delivery button[aria-label="关闭通知"]').click()
+    resolveStatus({ data: { ...result, state: 'SENT' } })
+    await flushUi()
+    assert.equal(root.querySelector('.toast-delivery'), null)
+    await send()
+    await poll()
+    video.value = '20'
+    await flushUi()
+    resolveStatus({ data: { ...result, state: 'SENT' } })
+    await flushUi()
+    assert.equal(root.querySelector('.toast-delivery'), null)
+    assert.ok(calls.filter((c) => c.url.endsWith('/delivery')).at(-1).signal.aborted)
+  } finally {
+    app?.unmount()
+    Date.now = originalNow
+    globalThis.setInterval = originalTimer
+    if (hidden) Object.defineProperty(document, 'hidden', hidden)
+    else delete document.hidden
+    env.restore()
+  }
+})
+
+test('retract reply modal confirms deletion and history row removes the action after retraction', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    const modal = loadVueSfc('../src/views/platform/children/components/WatchWorkbenchModals.vue')
+    const row = loadVueSfc('../src/views/platform/children/components/WatchCommentRow.vue', {
+      '@/api/commentWatch': { formatWatchTime: () => '刚刚' },
+    })
+    const state = Vue.reactive({ state: 'SENT' })
+    let confirms = 0
+    let retractedItem = null
+    const root = document.getElementById('root')
+    app = Vue.createApp({
+      render: () => Vue.h('div', [
+        Vue.h(modal, {
+          retractOpen: true,
+          retractReplyText: '谢谢你的建议',
+          onConfirmRetract: () => { confirms += 1 },
+        }),
+        Vue.h(row, {
+          queue: 'history',
+          item: {
+            commentId: '8101', content: '观众原评论', authorNickname: '观众', createdAt: '2027-01-02T10:00:00Z',
+            get state() { return state.state }, replyId: '18101', approvedText: '谢谢你的建议', playerReplied: false,
+          },
+          onRetract: (item) => { retractedItem = item },
+        }),
+      ]),
+    })
+    app.mount(root)
+    await flushUi()
+    assert.match(root.querySelector('[role="dialog"]').textContent, /观众的原评论和其他回复会保留/)
+    assert.match(root.querySelector('[role="dialog"]').textContent, /这条回复和下方跟帖将被删除，无法恢复/)
+    root.querySelector('[role="dialog"] .btn-danger-outline').click()
+    await flushUi()
+    assert.equal(confirms, 1)
+    const deleteButton = [...root.querySelectorAll('.history-retract-btn')].find((button) => button.textContent.trim() === '撤回回复')
+    assert.ok(deleteButton)
+    deleteButton.click()
+    await flushUi()
+    assert.equal(retractedItem.commentId, '8101')
+    state.state = 'RETRACTED'
+    await flushUi()
+    assert.equal(root.querySelector('.history-retract-btn'), null)
+    assert.match(root.querySelector('.comment-row').textContent, /已撤回/)
+  } finally {
+    app?.unmount()
+    env.restore()
+  }
 })
 
 test('CommentManagePortal supports underline tabs, floating video picker, AbortController cancellation, quick reply, delete confirmation, and AI Watch Center cards', async () => {
@@ -1094,7 +1263,7 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
     let pop = root.querySelector('.confirm-popover')
     assert.ok(pop)
     assert.match(pop.textContent, /确认发出 2 条回复？/)
-    assert.match(pop.textContent, /含已改字/)
+    assert.match(pop.textContent, /含已修改/)
 
     // Escape closes popover
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
@@ -1139,7 +1308,7 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
 
     // Undo batch 1 from 已处理 top backup undo banner
     Array.from(graceBanner.querySelectorAll('button'))
-      .find((b) => b.textContent.trim() === '撤销该批')
+      .find((b) => b.textContent.trim() === '撤销发送')
       .click()
     await flushUi()
     assert.ok(
@@ -1377,7 +1546,7 @@ test('CommentManagePortal renders watchPrimaryReason badges for REVIEW/MANUAL an
   }
 })
 
-test('CommentWatchPage: 5 short-reason dual-tags + P0 历史人工, 清闲聊 (N) modal with auto-focused 取消 & 10s batch-undo, 短语池 ¥0 draft source, and 已处理 6-filter 自动过滤 view', async () => {
+test('CommentWatchPage: 5 short-reason dual-tags + P0 历史人工, 清闲聊 (N) modal with auto-focused 取消 & 10s batch-undo, 短语池 ¥0 draft source, and 已处理 7-filter 自动过滤 view', async () => {
   const env = installDomEnv()
   const root = document.getElementById('root')
   let app = null
@@ -1853,17 +2022,17 @@ test('CommentWatchPage: 5 short-reason dual-tags + P0 历史人工, 清闲聊 (N
     assert.equal(d2Tag.textContent.trim(), 'AI 拟稿')
     assert.ok(d2Tag.classList.contains('tag-gray'))
 
-    // 4. Switch to 已处理 queue -> verify 6-option filter bar + 自动过滤 filter & labels
+    // 4. Switch to 已处理 queue -> verify 7-option filter bar + 自动过滤 filter & labels
     root.querySelectorAll('.queue-btn')[3].click()
     await flushUi()
     const histFilterBtns = Array.from(root.querySelectorAll('.history-subfilter-bar .seg-btn'))
     assert.deepEqual(
       histFilterBtns.map((b) => b.textContent.trim()),
-      ['全部', '待发送', '已发送', '已忽略', '自动过滤', '已失效']
+      ['全部', '待发送', '已发送', '已撤回', '已忽略', '自动过滤', '已失效']
     )
 
     // Click 自动过滤
-    histFilterBtns[4].click()
+    histFilterBtns[5].click()
     await flushUi()
     assert.equal(calls.at(-1).params.historyFilter, 'auto_filtered')
     const autoFilteredRows = Array.from(root.querySelectorAll('.comment-row'))
@@ -1947,7 +2116,7 @@ test('CommentWatchPage highlights selected manual review rows', async () => {
     const wbUser = Vue.reactive({ isLogin: true, user: { userId: '1' } })
     const CommentWatchPage = loadVueSfc('../src/views/platform/children/CommentWatchPage.vue', {
       vue: Vue,
-      'vue-router': { useRouter: () => ({ push() {} }) },
+      'vue-router': { useRouter: () => ({ push() {}, replace: () => Promise.resolve() }) },
       '@/store/user': { useUserStore: () => wbUser },
       '@/api/commentWatch': pageApi,
     })
@@ -2019,7 +2188,7 @@ test('CommentWatchPage reports ALREADY_SENT, PLAYER_REPLIED, DELETED receipts an
     const wbUser = Vue.reactive({ isLogin: true, user: { userId: '1' } })
     const CommentWatchPage = loadVueSfc('../src/views/platform/children/CommentWatchPage.vue', {
       vue: Vue,
-      'vue-router': { useRouter: () => ({ push() {} }) },
+      'vue-router': { useRouter: () => ({ push() {}, replace: () => Promise.resolve() }) },
       '@/store/user': { useUserStore: () => wbUser },
       '@/api/commentWatch': api,
     })
@@ -2922,7 +3091,7 @@ test('CommentWatchPage handles unauth/unavailable states, ?tab= mid-load switch,
     assert.match(toastText, /状态已变更 1/)
 
     // Trigger in-flight undo on active batch toast -> undoingKeys.size > 0 both visually disables AND blocks write actions
-    const undoBtn = Array.from(root.querySelectorAll('.wb-toast-stack .toast-undo button')).find((b) => b.textContent.trim() === '撤销')
+    const undoBtn = Array.from(root.querySelectorAll('.wb-toast-stack .toast-undo button')).find((b) => b.textContent.trim() === '撤销发送')
     assert.ok(undoBtn)
     undoBtn.click()
     await Vue.nextTick()
@@ -3293,6 +3462,8 @@ test('cross-tab topic isolation, same-day formatWatchTime and extracted label co
   assert.deepEqual(labels.historyStateBadge({ state: 'APPROVED' }), { cls: 'tag-amber', text: '待发送' })
   assert.deepEqual(labels.historyStateBadge({ state: 'SENT', playerReplied: true }), { cls: 'tag-green', text: '播放页已回' })
   assert.deepEqual(labels.historyStateBadge({ state: 'SENT', playerReplied: false }), { cls: 'tag-green', text: '已发送' })
+  assert.deepEqual(labels.historyStateBadge({ state: 'RETRACTED', playerReplied: false }), { cls: 'tag-gray', text: '已撤回' })
+  assert.ok(labels.HISTORY_FILTERS.some((filter) => filter.id === 'retracted' && filter.label === '已撤回'))
   assert.deepEqual(labels.historyStateBadge({ state: 'DISMISSED', primaryReason: 'AUTO_AT_CHAT' }), { cls: 'tag-gray', text: '自动过滤 · 纯@好友' })
   assert.deepEqual(labels.historyStateBadge({ state: 'DISMISSED', primaryReason: 'FAST_PRAISE_IGNORE' }), { cls: 'tag-gray', text: '自动过滤 · 纯水赞' })
   assert.deepEqual(labels.historyStateBadge({ state: 'INVALID', playerReplied: true }), { cls: 'tag-green', text: '播放页已回' })
@@ -3587,7 +3758,7 @@ test('CommentManagePortal degrades gracefully when overview fails, closes video 
       vue: Vue,
       'vue-router': {
         useRoute: () => Vue.reactive({ query: {} }),
-        useRouter: () => ({ push: (r) => pushedRoutes.push(r) }),
+        useRouter: () => ({ push: (r) => pushedRoutes.push(r), replace: () => Promise.resolve() }),
       },
       'element-plus': { ElMessage: { success() {}, error() {}, warning() {} } },
       '@/lib/media': { mediaUrl: (u) => u || '' },
@@ -3673,7 +3844,7 @@ test('CommentManagePortal renders 待发送 badge for APPROVED rows without 去�
     })
     const Portal = loadVueSfc('../src/views/platform/children/CommentManagePortal.vue', {
       vue: Vue,
-      'vue-router': { useRoute: () => Vue.reactive({ query: {} }), useRouter: () => ({ push: (r) => portalPushed.push(r) }) },
+      'vue-router': { useRoute: () => Vue.reactive({ query: {} }), useRouter: () => ({ push: (r) => portalPushed.push(r), replace: () => Promise.resolve() }) },
       'element-plus': { ElMessage: { success() {}, error() {}, warning() {} } },
       '@/lib/media': { mediaUrl: (u) => u || '' },
       '@/store/user': { useUserStore: () => Vue.reactive({ isLogin: true, user: { userId: '1' } }) },

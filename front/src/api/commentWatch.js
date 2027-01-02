@@ -34,7 +34,12 @@ export function notifyCommentWatchUpdated(topic = "queue") {
     if (!broadcastSent && typeof localStorage !== "undefined") {
       localStorage.setItem(
         WATCH_UPDATED_STORAGE_KEY,
-        `${Date.now()}-${++storageNotifySeq}-${TAB_INSTANCE_ID}-${normalizedTopic}`
+        JSON.stringify({
+          ts: Date.now(),
+          seq: ++storageNotifySeq,
+          senderId: TAB_INSTANCE_ID,
+          topic: normalizedTopic,
+        })
       );
     }
   } catch {
@@ -72,6 +77,16 @@ export function subscribeCommentWatchUpdates(handler, options = {}) {
     if (event && event.key === WATCH_UPDATED_STORAGE_KEY) {
       const raw = typeof event.newValue === "string" ? event.newValue : "";
       if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && typeof parsed.topic === "string") {
+          if (parsed.senderId === TAB_INSTANCE_ID) return;
+          dispatch(parsed.topic);
+          return;
+        }
+      } catch {
+        // fallback for legacy dash-delimited payloads
+      }
       const parts = raw.split("-");
       const maybeTopic = parts.length >= 4 ? parts[parts.length - 1] : "queue";
       dispatch(maybeTopic);
@@ -648,6 +663,9 @@ export function formatGuardBlockerLabel(blockedBy) {
   if (raw === "QUESTION_SAFETY_LOCK_OVERRIDE") {
     return "模型试图代答提问，已被安全守门程序强制拦截";
   }
+  if (raw === "QUESTION_SAFETY_LOCK") {
+    return "含提问，已按安全锁转交人工";
+  }
   if (raw === "FALLBACK_SAFETY_LOCK") {
     return "模型响应异常，已按安全锁转交人工";
   }
@@ -1196,6 +1214,22 @@ export function retryCommentWatchItem(videoId, commentId, text, options = {}) {
     url: `/creator/videos/${encodeId(videoId)}/comment-watch/items/${encodeId(commentId)}/retry`,
     method: "POST",
     data: { text: String(text ?? "") },
+    ...reqOptions(options),
+  });
+}
+
+export function fetchCommentWatchDelivery(videoId, commentId, options = {}) {
+  return request({
+    url: `/creator/videos/${encodeId(videoId)}/comment-watch/items/${encodeId(commentId)}/delivery`,
+    method: "GET",
+    ...reqOptions(options),
+  });
+}
+
+export function retractCommentWatchItem(videoId, commentId, options = {}) {
+  return request({
+    url: "/creator/videos/" + encodeId(videoId) + "/comment-watch/items/" + encodeId(commentId) + "/retract",
+    method: "POST",
     ...reqOptions(options),
   });
 }

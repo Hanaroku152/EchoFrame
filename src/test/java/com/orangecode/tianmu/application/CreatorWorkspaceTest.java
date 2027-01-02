@@ -80,6 +80,15 @@ class CreatorWorkspaceTest {
         assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM feedback_reaction",Integer.class));
         verify(redis).delete("videoDetails:11");
     }
+    @Test void deletingAuthorReplyKeepsTheViewerCommentAndOtherReplyThreads() {
+        comments();
+        assertEquals(2, creator.deleteFeedback(1, "COMMENT", 102, 11L));
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM comment WHERE comment_id=101", Integer.class));
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM comment WHERE comment_id IN (102,103)", Integer.class));
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM comment WHERE comment_id=201", Integer.class));
+        assertEquals(1, db.queryForObject("SELECT comment_count FROM video_stats WHERE video_id=11", Integer.class));
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM feedback_reaction WHERE source='COMMENT' AND item_id=102", Integer.class));
+    }
     @Test void freshSchemaKeepsCommentAndDanmakuReactionsSeparateDuringDeletion() {
         comments();
         db.update("INSERT INTO bullet(bullet_id,video_id,user_id,content) VALUES(102,11,2,'message')");

@@ -15,6 +15,10 @@ defineProps({
   clearChatActionLimit: { type: Number, default: 0 },
   clearChatError: { type: String, default: "" },
   stopWatchError: { type: String, default: "" },
+  retractOpen: { type: Boolean, default: false },
+  retractError: { type: String, default: "" },
+  retractReplyText: { type: String, default: "" },
+  retractRecipient: { type: String, default: "" },
 });
 
 const emit = defineEmits([
@@ -22,14 +26,19 @@ const emit = defineEmits([
   "confirm-clear-chat",
   "close-stop",
   "confirm-stop",
+  "close-retract",
+  "confirm-retract",
 ]);
 
 const clearChatCardRef = ref(null);
 const clearChatCancelBtnRef = ref(null);
 const stopCardRef = ref(null);
 const stopCancelBtnRef = ref(null);
+const retractCardRef = ref(null);
+const retractCancelBtnRef = ref(null);
 let clearChatPointerInside = false;
 let stopPointerInside = false;
+let retractPointerInside = false;
 
 function chatPreviewExcerpt(text) {
   const raw = String(text ?? "").trim();
@@ -61,13 +70,26 @@ function onStopOverlayClick(event) {
   }
 }
 
+function onRetractPointerDown(event) {
+  retractPointerInside = event.target !== event.currentTarget;
+}
+
+function onRetractOverlayClick(event) {
+  const startedInside = retractPointerInside;
+  retractPointerInside = false;
+  if (!startedInside && event.target === event.currentTarget) emit("close-retract");
+}
+
 defineExpose({
   clearChatCardRef,
   clearChatCancelBtnRef,
   stopCardRef,
   stopCancelBtnRef,
+  retractCardRef,
+  retractCancelBtnRef,
   focusClearChatCancel: () => clearChatCancelBtnRef.value?.focus?.(),
   focusStopCancel: () => stopCancelBtnRef.value?.focus?.(),
+  focusRetractCancel: () => retractCancelBtnRef.value?.focus?.(),
 });
 </script>
 
@@ -238,6 +260,36 @@ defineExpose({
       </div>
     </div>
   </div>
+  <div
+    v-if="retractOpen"
+    class="modal-overlay"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="retract-reply-modal-title"
+    @pointerdown="onRetractPointerDown"
+    @click="onRetractOverlayClick"
+  >
+    <div ref="retractCardRef" class="dialog-card danger" tabindex="-1">
+      <div class="dialog-head">
+        <div>
+          <h2 id="retract-reply-modal-title" class="dialog-title">撤回这条回复？</h2>
+          <div v-if="retractRecipient" class="dialog-sub">回复给 {{ retractRecipient }}</div>
+        </div>
+        <button type="button" class="btn btn-icon" aria-label="关闭窗口" :disabled="saving" @click="emit('close-retract')">
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 6 6 18M6 6l12 12" /></svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <div class="retract-reply-preview">{{ retractReplyText }}</div>
+        这条回复和下方跟帖将被删除，无法恢复。观众的原评论和其他回复会保留。
+        <div v-if="retractError" class="conflict-box hard-red modal-inline-alert" role="alert"><span>{{ retractError }}</span></div>
+      </div>
+      <div class="dialog-footer">
+        <button ref="retractCancelBtnRef" type="button" class="btn" :disabled="saving" @click="emit('close-retract')">保留回复</button>
+        <button type="button" class="btn btn-danger-outline" :disabled="saving || undoingActive" @click="emit('confirm-retract')">确认撤回</button>
+      </div>
+    </div>
+  </div>
 </template>
 
 <style scoped>
@@ -298,6 +350,7 @@ defineExpose({
   border-color: var(--amber-border);
   color: #78350f;
 }
+.retract-reply-preview { margin-bottom: 12px; padding: 12px 14px; border-radius: 10px; background: #f6f8fc; color: var(--text-main); overflow-wrap: anywhere; white-space: pre-wrap; }
 .dialog-preview-list {
   margin: 10px 0 0;
   padding: 0;

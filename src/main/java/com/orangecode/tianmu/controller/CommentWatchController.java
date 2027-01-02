@@ -138,6 +138,20 @@ public class CommentWatchController {
         return ResultUtils.success(watch.retry(actor, videoId, commentId, reply.text()));
     }
 
+    @GetMapping("/videos/{videoId}/comment-watch/items/{commentId}/delivery")
+    public ResponseEntity<BaseResponse<CommentWatch.DeliveryStatus>> deliveryStatus(
+            @PathVariable long videoId, @PathVariable long commentId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(ResultUtils.success(watch.deliveryStatus(user.requireUserId(), videoId, commentId)));
+    }
+
+    @PostMapping("/videos/{videoId}/comment-watch/items/{commentId}/retract")
+    public BaseResponse<CommentWatch.RetractResult> retract(
+            @PathVariable long videoId,
+            @PathVariable long commentId) {
+        return ResultUtils.success(watch.retract(user.requireUserId(), videoId, commentId));
+    }
+
     @PostMapping("/videos/{videoId}/comment-watch/items/{commentId}/archive")
     public BaseResponse<Boolean> archive(@PathVariable long videoId, @PathVariable long commentId) {
         watch.archivePlayerReplied(user.requireUserId(), videoId, commentId);

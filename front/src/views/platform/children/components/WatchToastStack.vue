@@ -20,6 +20,7 @@ const emit = defineEmits([
   "undo-dismiss",
   "close-dismiss",
   "close-receipt",
+  "retract",
 ]);
 
 const toastStackRef = ref(null);
@@ -81,7 +82,7 @@ defineExpose({
             :disabled="saving || undoingKeys.has(batch.batchKey)"
             @click="emit('undo-approve', batch)"
           >
-            撤销
+            撤销发送
           </button>
           <button
             type="button"
@@ -133,9 +134,22 @@ defineExpose({
       :key="rToast.id"
       :data-wb-receipt-id="rToast.id"
       class="toast-card toast-receipt"
+      :class="{ 'toast-delivery': rToast.delivery }"
     >
       <div class="toast-row-inner">
         <span class="toast-msg">{{ rToast.text }}</span>
+        <button
+          v-if="rToast.delivery?.state === 'SENT' && rToast.delivery.replyId"
+          type="button"
+          class="btn receipt-retract"
+          :disabled="saving || undoingKeys.size > 0"
+          @click="emit('retract', rToast.delivery, $event)"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 4 3 10l6 6M4 10h10a7 7 0 0 1 7 7v2" />
+          </svg>
+          撤回回复
+        </button>
         <button
           type="button"
           class="btn btn-icon-xs"
@@ -201,6 +215,10 @@ defineExpose({
 .toast-error-close:hover:not(:disabled) { background: #fee2e2; border-color: #f87171; }
 .toast-card.toast-undo { background: #fffbeb; border: 1px solid #f59e0b; color: #78350f; }
 .toast-card.toast-receipt { background: #f0fdf4; border: 1px solid #86efac; color: #14532d; }
+.toast-card.toast-delivery { background: #fff; border-color: #d6e3fa; color: var(--text-main); font-size: 14px; border-radius: 12px; }
+.toast-delivery .toast-msg { flex: 1; }
+.toast-delivery .receipt-retract { flex: none; border-color: transparent; background: #2261eb; color: white; min-height: 34px; border-radius: 8px; }
+.toast-delivery .receipt-retract:hover:not(:disabled) { border-color: transparent; background: #154fce; }
 .toast-row-inner { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .toast-msg { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; line-height: 1.45; }
 .toast-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }

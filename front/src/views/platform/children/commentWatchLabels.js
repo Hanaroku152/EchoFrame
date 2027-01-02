@@ -9,6 +9,7 @@ export const HISTORY_FILTERS = [
   { id: "all", label: "全部" },
   { id: "pending_send", label: "待发送" },
   { id: "sent", label: "已发送" },
+  { id: "retracted", label: "已撤回" },
   { id: "dismissed", label: "已忽略" },
   { id: "auto_filtered", label: "自动过滤" },
   { id: "invalid", label: "已失效" },
@@ -122,6 +123,7 @@ export function historySourceLabel(item) {
 }
 
 export function historyStateBadge(item) {
+  if (item.state === "RETRACTED") return { cls: "tag-gray", text: "已撤回" };
   if (item.state === "APPROVED") return { cls: "tag-amber", text: "待发送" };
   if (item.state === "SENT") {
     return {

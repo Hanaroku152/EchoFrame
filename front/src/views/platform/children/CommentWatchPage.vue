@@ -10,6 +10,7 @@ import {
   batchDismissCommentWatch,
   batchUndoCommentWatch,
   extractRequestError,
+  fetchCommentWatchDelivery,
   fetchVideoCommentWatch,
   formatRemainingHours,
   isAbortError,
@@ -18,6 +19,7 @@ import {
   notifyCommentWatchUpdated,
   parseWatchDateMs,
   retryCommentWatchItem,
+  retractCommentWatchItem,
   setVideoCommentWatchEnabled,
   stopVideoCommentWatch,
   subscribeCommentWatchUpdates,
@@ -72,6 +74,9 @@ const clearChatModalOpen = ref(false);
 const clearChatError = ref("");
 const stopModalOpen = ref(false);
 const stopWatchError = ref("");
+const retractModalOpen = ref(false);
+const retractError = ref("");
+const retractTarget = ref(null);
 const modalsRef = ref(null);
 const tuningDrawerRef = ref(null);
 const drawerOpen = ref(false);
@@ -79,6 +84,10 @@ const queueBtnRefs = ref([]);
 
 let clearChatTriggerEl = null;
 let stopModalTriggerEl = null;
+let retractModalTriggerEl = null;
+let consecutivePollFailures = 0;
+let pollStoppedForAuth = false;
+let pollSkipRemaining = 0;
 
 const topActionsRef = ref(null);
 let bodyScrollLocked = false;
@@ -369,9 +378,9 @@ function activeQueueTabFallback() {
   return topBtn || null;
 }
 
-function pushReceiptToast(text, kind = "receipt") {
+function pushReceiptToast(text, kind = "receipt", delivery = null) {
   const id = `rcpt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  receiptToasts.value.unshift({ id, text, kind });
+  receiptToasts.value.unshift({ id, text, kind, delivery });
   livePoliteAnnouncement.value = text;
   if (receiptToasts.value.length > 3) {
     const removed = receiptToasts.value.splice(3);
@@ -380,13 +389,79 @@ function pushReceiptToast(text, kind = "receipt") {
       receiptToastTimers.delete(item.id);
     }
   }
+  if (!delivery) scheduleReceiptClose(id);
+}
+
+function scheduleReceiptClose(id, delay = 4500) {
+  clearTimeout(receiptToastTimers.get(id));
   const timer = setTimeout(() => {
     const active = typeof document !== "undefined" ? document.activeElement : null;
     const card = typeof document !== "undefined" ? document.querySelector(`[data-wb-receipt-id="${id}"]`) : null;
     const hadFocus = Boolean(card && active && (active === card || card.contains?.(active)));
+    if (card?.querySelector(".receipt-retract") && (hadFocus || card.matches(":hover") || retractModalOpen.value)) {
+      scheduleReceiptClose(id, 1500);
+      return;
+    }
     closeReceiptToast(id, undefined, hadFocus);
-  }, 4500);
+  }, delay);
   receiptToastTimers.set(id, timer);
+}
+
+function clearDeliveryReceipt(commentId) {
+  for (const receipt of receiptToasts.value) {
+    if (receipt.delivery?.commentId === String(commentId)) closeReceiptToast(receipt.id);
+  }
+}
+
+function trackDelivery(item) {
+  clearDeliveryReceipt(item.commentId);
+  const name = item.authorNickname || "观众";
+  pushReceiptToast(`正在回复 ${name}…`, "delivery", {
+    commentId: String(item.commentId), authorNickname: name, state: "APPROVED",
+    deadline: Date.now() + 90000, nextCheck: 0, interval: 1000,
+  });
+}
+
+// 提交时服务端已经分配回复编号，只有查到 SENT 才能撤回。历史翻页不影响这条通知。
+async function checkDelivery(current, receipt, now) {
+  const delivery = receipt.delivery;
+  if (delivery.state !== "APPROVED" || delivery.checking || now < delivery.nextCheck) return;
+  const name = delivery.authorNickname;
+  function finish(state, text) {
+    delivery.state = state;
+    receipt.text = text;
+    livePoliteAnnouncement.value = text;
+    scheduleReceiptClose(receipt.id, 12000);
+  }
+  if (now >= delivery.deadline) {
+    finish("UNKNOWN", `尚未确认发给 ${name} 的回复，请查看「已处理」或「发送失败」`);
+    return;
+  }
+  delivery.checking = true;
+  try {
+    const { data: result } = await fetchCommentWatchDelivery(current.videoId, delivery.commentId, {
+      signal: current.controller.signal, authUserId: current.actor,
+    });
+    if (session !== current || !receiptToasts.value.includes(receipt) ||
+        String(result?.commentId) !== delivery.commentId) return;
+    if (result.state === "SENT" && result.replyId) {
+      delivery.replyId = result.replyId;
+      delivery.approvedText = result.approvedText;
+      finish("SENT", `已回复 ${name}`);
+    } else if (result.state === "FAILED") {
+      finish("FAILED", `回复 ${name} 失败，请在「发送失败」中重试`);
+    } else if (result.state === "RETRACTED") {
+      finish("RETRACTED", `发给 ${name} 的回复已撤回`);
+    } else if (result.state === "INVALID" || result.state === "DISMISSED") {
+      finish(result.state, `未发出给 ${name} 的回复，请查看「已处理」`);
+    }
+  } catch (failure) {
+    if (!isAbortError(failure) && session === current) receipt.text = `正在核对发给 ${name} 的回复…`;
+  } finally {
+    delivery.checking = false;
+    delivery.nextCheck = now + delivery.interval;
+    delivery.interval = Math.min(10000, delivery.interval * 2);
+  }
 }
 
 function focusToastFallback() {
@@ -577,10 +652,25 @@ async function load(targetSession = session, quiet = false, notifyOnPollChange =
       }
     }
     loadError.value = "";
+    consecutivePollFailures = 0;
+    pollStoppedForAuth = false;
+    pollSkipRemaining = 0;
   } catch (failure) {
     if (isAbortError(failure) || session !== targetSession || seq !== loadSeq) return;
     if (!effectiveQuiet) {
       loadError.value = extractRequestError(failure, "加载失败，请重试");
+    } else {
+      const status = Number(failure?.response?.status ?? failure?.status);
+      if (status === 403 || status === 404) {
+        pollStoppedForAuth = true;
+        loadError.value = extractRequestError(failure, "同步失败，请刷新重试");
+      } else {
+        consecutivePollFailures += 1;
+        pollSkipRemaining = Math.min(4, consecutivePollFailures);
+        if (consecutivePollFailures >= 2) {
+          reportActionError(extractRequestError(failure, "自动同步异常，稍后将重试"));
+        }
+      }
     }
   } finally {
     if (session === targetSession && seq === loadSeq) {
@@ -598,6 +688,9 @@ function switchQueueTab(tabId) {
   requestedTab.value = tabId;
   activeQueue.value = tabId;
   page.value = 1;
+  consecutivePollFailures = 0;
+  pollStoppedForAuth = false;
+  pollSkipRemaining = 0;
   clearPageSelections();
   load(session);
 }
@@ -873,6 +966,65 @@ function closeStopWatchModal() {
   });
 }
 
+async function openRetractModal(item, event) {
+  if (!session || saving.value || undoingKeys.size > 0 || item?.state !== "SENT" || !item.replyId) return;
+  retractModalTriggerEl = event?.currentTarget || (typeof document !== "undefined" ? document.activeElement : null);
+  retractTarget.value = item;
+  retractError.value = "";
+  retractModalOpen.value = true;
+  await nextTick();
+  modalsRef.value?.focusRetractCancel?.();
+}
+
+function closeRetractModal() {
+  if (saving.value) return;
+  retractModalOpen.value = false;
+  retractError.value = "";
+  retractTarget.value = null;
+  const target = retractModalTriggerEl;
+  retractModalTriggerEl = null;
+  nextTick(() => focusIfUsable(target, activeQueueTabFallback));
+}
+
+async function confirmRetractReply() {
+  if (!session || saving.value || undoingKeys.size > 0 || !retractTarget.value) return;
+  const current = session;
+  const item = retractTarget.value;
+  saving.value = true;
+  retractError.value = "";
+  let succeeded = false;
+  try {
+    await retractCommentWatchItem(current.videoId, item.commentId, {
+      signal: current.controller.signal,
+      authUserId: current.actor,
+    });
+    if (session !== current) return;
+    retractModalOpen.value = false;
+    retractTarget.value = null;
+    retractModalTriggerEl = null;
+    clearDeliveryReceipt(item.commentId);
+    const historyItem = items.value.find((row) => String(row.commentId) === String(item.commentId));
+    if (historyItem?.state === "SENT") historyItem.state = "RETRACTED";
+    pushReceiptToast("已撤回回复，观众原评论已保留");
+    emitWatchUpdate();
+    await load(current);
+    succeeded = true;
+  } catch (failure) {
+    if (!isAbortError(failure) && session === current) {
+      retractError.value = extractRequestError(failure, "撤回失败，请重试");
+      emitWatchUpdate();
+    }
+  } finally {
+    if (session === current) {
+      saving.value = false;
+      if (succeeded) nextTick(() => focusIfUsable(null, activeQueueTabFallback));
+      else if (retractModalOpen.value && typeof document !== "undefined" && document.activeElement === document.body) {
+        nextTick(() => modalsRef.value?.focusRetractCancel?.());
+      }
+    }
+  }
+}
+
 async function confirmStopWatch() {
   if (!session || saving.value || undoingKeys.size > 0) return;
   const current = session;
@@ -951,7 +1103,7 @@ async function sendSingleItem(item) {
     selectedManualIds.delete(cid);
     selectedDraftIds.delete(cid);
     uncheckOverrideIds.delete(cid);
-    pushReceiptToast(`已提交对「${item.authorNickname || "观众"}」的回复`);
+    trackDelivery(item);
     pendingDeliveryPollUntil = Date.now() + 90000;
     emitWatchUpdate();
     await load(current);
@@ -993,7 +1145,7 @@ async function retryFailedItem(item) {
     });
     if (session !== current) return;
     delete edits[cid];
-    pushReceiptToast(`已重新提交「${item.authorNickname || "观众"}」的回复`);
+    trackDelivery(item);
     pendingDeliveryPollUntil = Date.now() + 90000;
     emitWatchUpdate();
     await load(current);
@@ -1308,19 +1460,19 @@ async function undoApproveBatch(batch) {
     if (alreadySent > 0 || skippedUndo > 0) {
       const extras = [];
       if (alreadySent > 0) extras.push(`${alreadySent} 条已发出`);
-      if (skippedUndo > 0) extras.push(`${skippedUndo} 条已进入发送重试或无法撤回`);
-      pushReceiptToast(`已撤回 ${reverted} 条，另有 ${extras.join("、")}`);
+      if (skippedUndo > 0) extras.push(`${skippedUndo} 条已进入发送重试或无法撤销`);
+      pushReceiptToast(`已撤销发送 ${reverted} 条，另有 ${extras.join("、")}`);
     } else if (reverted === 0) {
-      pushReceiptToast("该批次已无可撤回的记录");
+      pushReceiptToast("该批次已无可撤销的记录");
     } else {
-      pushReceiptToast(`已撤回 ${reverted} 条回复，已改字内容已完整保留`);
+      pushReceiptToast(`已撤销发送 ${reverted} 条回复，修改内容已保留`);
     }
     emitWatchUpdate();
     await load(current);
     shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      reportActionError(extractRequestError(failure, "撤回批次失败，请重试"));
+      reportActionError(extractRequestError(failure, "撤销发送失败，请重试"));
       emitWatchUpdate();
       await load(current, true);
     }
@@ -1464,6 +1616,8 @@ function handleDocumentKeydown(event) {
       trapDialogTabKey(modalsRef.value?.clearChatCardRef, event);
     } else if (stopModalOpen.value) {
       trapDialogTabKey(modalsRef.value?.stopCardRef, event);
+    } else if (retractModalOpen.value) {
+      trapDialogTabKey(modalsRef.value?.retractCardRef, event);
     }
     return;
   }
@@ -1477,6 +1631,9 @@ function handleDocumentKeydown(event) {
     } else if (stopModalOpen.value && !saving.value) {
       event.preventDefault();
       closeStopWatchModal();
+    } else if (retractModalOpen.value && !saving.value) {
+      event.preventDefault();
+      closeRetractModal();
     }
   }
 }
@@ -1496,6 +1653,8 @@ function handleVisibilityChange() {
 watch(
   [() => props.videoId, () => user.isLogin, () => user.user?.userId],
   ([videoId, loggedIn, actor]) => {
+    clearReceiptToasts();
+    livePoliteAnnouncement.value = "";
     if (!isValidWatchVideoId(videoId)) {
       session?.controller.abort();
       session?.loadController?.abort();
@@ -1507,6 +1666,10 @@ watch(
       stopModalOpen.value = false;
       stopWatchError.value = "";
       stopModalTriggerEl = null;
+      retractModalOpen.value = false;
+      retractError.value = "";
+      retractTarget.value = null;
+      retractModalTriggerEl = null;
       drawerOpen.value = false;
       tuningDrawerRef.value?.resetForSwitch?.();
       router?.replace?.({ path: "/platform/comment", query: { tab: "watch" } })?.catch?.(() => {});
@@ -1533,16 +1696,22 @@ watch(
     stopModalOpen.value = false;
     stopWatchError.value = "";
     stopModalTriggerEl = null;
+    retractModalOpen.value = false;
+    retractError.value = "";
+    retractTarget.value = null;
+    retractModalTriggerEl = null;
     drawerOpen.value = false;
     tuningDrawerRef.value?.resetForSwitch?.();
     hadActiveServerBatches = false;
     pendingDeliveryPollUntil = 0;
+    consecutivePollFailures = 0;
+    pollStoppedForAuth = false;
+    pollSkipRemaining = 0;
     clearPageSelections();
     expandedReplyIds.clear();
     closedBatchKeys.clear();
     undoingKeys.clear();
     dismissUndoToasts.value = [];
-    clearReceiptToasts();
     clearErrorToasts();
     for (const k of Object.keys(edits)) delete edits[k];
 
@@ -1560,7 +1729,7 @@ watch(
 );
 
 watch(
-  () => clearChatModalOpen.value || stopModalOpen.value || drawerOpen.value,
+  () => clearChatModalOpen.value || stopModalOpen.value || retractModalOpen.value || drawerOpen.value,
   (open) => {
     syncBodyScrollLock(open);
   }
@@ -1600,6 +1769,11 @@ onMounted(() => {
   tickTimer = setInterval(() => {
     const now = Date.now();
     const visible = typeof document === "undefined" || !document.hidden;
+    if (visible && session) {
+      for (const receipt of receiptToasts.value) {
+        if (receipt.delivery) checkDelivery(session, receipt, now);
+      }
+    }
     const hasCountdowns =
       hadActiveServerBatches || liveBatches.value.length > 0 || dismissUndoToasts.value.length > 0;
     const activeBeforeTick = typeof document !== "undefined" ? document.activeElement : null;
@@ -1658,6 +1832,11 @@ onMounted(() => {
     }
   }, 1000);
   pollTimer = setInterval(() => {
+    if (pollStoppedForAuth) return;
+    if (pollSkipRemaining > 0) {
+      pollSkipRemaining -= 1;
+      return;
+    }
     if (
       session &&
       !saving.value &&
@@ -1934,7 +2113,7 @@ onBeforeUnmount(() => {
                 确认发出 {{ selectedDraftCount }} 条回复？
               </div>
               <div class="confirm-pop-desc">
-                含已改字 <strong>{{ selectedEditedDraftCount }}</strong> 条，10 秒内可撤回
+                含已修改 <strong>{{ selectedEditedDraftCount }}</strong> 条，10 秒内可撤销发送
               </div>
               <div class="confirm-pop-actions">
                 <button
@@ -2042,7 +2221,7 @@ onBeforeUnmount(() => {
               :disabled="saving || undoingKeys.has(batch.batchKey)"
               @click="undoApproveBatch(batch)"
             >
-              撤销该批
+              撤销发送
             </button>
           </div>
         </div>
@@ -2130,6 +2309,7 @@ onBeforeUnmount(() => {
             @input="onRowInput"
             @dismiss="dismissSingleItem"
             @submit="onRowSubmit"
+            @retract="openRetractModal"
           />
         </template>
       </div>
@@ -2169,10 +2349,16 @@ onBeforeUnmount(() => {
       :clear-chat-action-limit="clearChatActionLimit"
       :clear-chat-error="clearChatError"
       :stop-watch-error="stopWatchError"
+      :retract-open="retractModalOpen"
+      :retract-error="retractError"
+      :retract-reply-text="retractTarget?.approvedText || ''"
+      :retract-recipient="retractTarget?.authorNickname || ''"
       @close-clear-chat="closeClearChatModal"
       @confirm-clear-chat="confirmClearChat"
       @close-stop="closeStopWatchModal"
       @confirm-stop="confirmStopWatch"
+      @close-retract="closeRetractModal"
+      @confirm-retract="confirmRetractReply"
     />
 
     <WatchVideoTuningDrawer
@@ -2203,6 +2389,7 @@ onBeforeUnmount(() => {
       @undo-dismiss="undoDismissToast"
       @close-dismiss="closeDismissUndoToast"
       @close-receipt="closeReceiptToast"
+      @retract="openRetractModal"
     />
   </section>
 </template>

@@ -22,6 +22,7 @@ public interface CommentService extends IService<Comment> {
     CommentResponse createAuthorComment(CreateCommentRequest request, long stableId);
 
     Boolean deleteCommentVideo(CancelVideoActionRequest cancelVideoActionRequest);
+    int deleteCreatorReply(long actor, long videoId, long replyId);
 
 
     List<CommentVideoResponse> getCommentVideoList(Long videoId);

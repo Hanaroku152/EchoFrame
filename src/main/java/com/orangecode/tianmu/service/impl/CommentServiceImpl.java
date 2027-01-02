@@ -38,6 +38,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @SuppressWarnings({"all"})
 public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> implements CommentService {
+    private static final int MAX_LEGACY_COMMENTS = 5000;
     @Resource private JdbcTemplate db;
     @Resource private com.orangecode.tianmu.application.CreatorWorkspace workspace;
     @Resource private com.orangecode.tianmu.application.CurrentUser currentUser;
@@ -54,7 +55,9 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public CommentResponse createCommentVideo(CreateCommentRequest createCommentRequest) {
-        ThrowUtils.throwIf(createCommentRequest==null || createCommentRequest.getVideoId()==null,ErrorCode.PARAMS_ERROR);
+        ThrowUtils.throwIf(createCommentRequest==null || createCommentRequest.getVideoId()==null
+                || (createCommentRequest.getParentCommentId()!=null && createCommentRequest.getParentCommentId()<0L),
+                ErrorCode.PARAMS_ERROR);
         createCommentRequest.setUserId(currentUser.requireMatchingUser(createCommentRequest.getUserId()));
         videoLookup.lockPublished(createCommentRequest.getVideoId());
         Snowflake snowflake = IdUtil.getSnowflake(SnowflakeConstant.WORKER_ID, SnowflakeConstant.DATA_CENTER_ID);
@@ -77,9 +80,10 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
         ThrowUtils.throwIf(createCommentRequest==null || createCommentRequest.getVideoId()==null
                 || createCommentRequest.getContent()==null || createCommentRequest.getContent().isBlank()
                 || createCommentRequest.getContent().length()>4096,ErrorCode.PARAMS_ERROR);
+        long expectedParentId = createCommentRequest.getParentCommentId() == null ? 0L : createCommentRequest.getParentCommentId();
+        ThrowUtils.throwIf(expectedParentId < 0L, ErrorCode.PARAMS_ERROR);
         videoLookup.lockExisting(createCommentRequest.getVideoId());
 
-        long expectedParentId = createCommentRequest.getParentCommentId() == null ? 0L : createCommentRequest.getParentCommentId();
         Comment existing = this.getById(stableId);
         if (existing != null) {
             boolean sameTarget = Objects.equals(existing.getVideoId(), createCommentRequest.getVideoId())
@@ -121,7 +125,7 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
         comment.setCreateTime(new Date());
 
         // 如果有父评论，则设置父评论id
-        if (createCommentRequest.getParentCommentId() != null) {
+        if (expectedParentId > 0L) {
             Comment parentComment = this.getOne(new QueryWrapper<Comment>()
                     .eq("comment_id",createCommentRequest.getParentCommentId())
                     .eq("video_id",createCommentRequest.getVideoId()).last("FOR UPDATE"));
@@ -142,14 +146,11 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
 
         // 更新视频评论数
         boolean updatedVideComment = videoStatsService.lambdaUpdate().setSql("comment_count = comment_count + 1").eq(VideoStats::getVideoId, createCommentRequest.getVideoId()).update();
-        ThrowUtils.throwIf(!updatedVideComment, ErrorCode.SYSTEM_ERROR, "更新用户评论数数失败");
+        ThrowUtils.throwIf(!updatedVideComment, ErrorCode.SYSTEM_ERROR, "更新用户评论数失败");
 
         // 获取评论的用户信息
         BeanUtil.copyProperties(comment, commentResponse);
 
-        // 获取评论
-        Comment commentCreate = this.getById(comment.getCommentId());
-        commentResponse.setCreateTime(commentCreate.getCreateTime());
         // 获取评论的用户信息
         User user = userService.lambdaQuery().eq(User::getUserId, comment.getUserId()).one();
         if (user != null) {
@@ -174,12 +175,18 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
         return workspace.deleteFeedback(actor,"COMMENT",input.getId(),input.getVideoId());
     }
 
+    @Override
+    public int deleteCreatorReply(long actor, long videoId, long replyId) {
+        return workspace.deleteFeedback(actor, "COMMENT", replyId, videoId);
+    }
+
 
 
     @Override
     public List<CommentVideoResponse> getCommentVideoList(Long videoId) {
         videoLookup.requirePublished(videoId);
-        return buildTree(list(new QueryWrapper<Comment>().eq("video_id", videoId)));
+        return buildTree(list(new QueryWrapper<Comment>().eq("video_id", videoId)
+                .orderByDesc("create_time", "comment_id").last("LIMIT " + MAX_LEGACY_COMMENTS)));
     }
 
     @Override
@@ -319,11 +326,13 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
                     pending.add(child);
                 }
             }
-            replies.sort(Comparator.comparing(CommentResponse::getCreateTime).thenComparing(CommentResponse::getCommentId).reversed());
+            replies.sort(Comparator.comparing(CommentResponse::getCreateTime, Comparator.nullsLast(Comparator.reverseOrder()))
+                    .thenComparing(CommentResponse::getCommentId, Comparator.nullsLast(Comparator.reverseOrder())));
             thread.setChildren(replies);
             result.add(thread);
         }
-        result.sort(Comparator.comparing(CommentVideoResponse::getCreateTime).thenComparing(CommentVideoResponse::getCommentId).reversed());
+        result.sort(Comparator.comparing(CommentVideoResponse::getCreateTime, Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(CommentVideoResponse::getCommentId, Comparator.nullsLast(Comparator.reverseOrder())));
         return result;
     }
 }

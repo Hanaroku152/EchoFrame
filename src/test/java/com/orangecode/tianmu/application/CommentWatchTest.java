@@ -1910,6 +1910,84 @@ class CommentWatchTest {
         assertTrue(readme.contains("CREATE ROUTINE") && readme.contains("ALTER ROUTINE") && readme.contains("EXECUTE"));
     }
 
+    @Test
+    void deliveryStatusIsOwnerScopedReadOnlyAndUsesTheSubmittedComment() throws Exception {
+        watch.setEnabled(1, 10, true);
+        long id = 9007199254740993L;
+        seedComment(id, 10, 2, 0, "原评论");
+        db.update("INSERT INTO comment_watch_item(comment_id,video_id,state,category) VALUES (?,10,'REVIEW','SUGGESTED')", id);
+        watch.approve(1, 10, id, "  山谷步道  ");
+        var queued = watch.deliveryStatus(1, 10, id);
+        assertEquals("APPROVED", queued.state());
+        assertNotNull(queued.replyId());
+        assertEquals("山谷步道", queued.approvedText());
+        assertEquals(queued, watch.deliveryStatus(1, 10, id));
+        assertThrows(BusinessException.class, () -> watch.deliveryStatus(2, 10, id));
+        assertThrows(BusinessException.class, () -> watch.deliveryStatus(2, 20, id));
+        assertThrows(BusinessException.class, () -> watch.deliveryStatus(1, 10, id + 1));
+        db.update("UPDATE comment_watch_item SET state='SENT' WHERE comment_id=?", id);
+        var currentUser = mock(CurrentUser.class);
+        when(currentUser.requireUserId()).thenReturn(1L);
+        newControllerMvc(watch, currentUser).perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/creator/videos/10/comment-watch/items/" + id + "/delivery"))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("Cache-Control", "no-store"))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.commentId").value(Long.toString(id)))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.state").value("SENT"))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.replyId").value(queued.replyId()))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.approvedText").value("山谷步道"));
+        verifyNoInteractions(comments);
+    }
+
+    @Test
+    void retractRemovesOnlyTrackedAuthorReplyKeepsOriginalAndRecordsHistory() {
+        watch.setEnabled(1, 10, true);
+        seedComment(8001, 10, 2, 0, "观众原评论");
+        seedComment(18001, 10, 1, 8001, "值守发送的回复");
+        seedComment(18002, 10, 2, 18001, "回复下的跟帖");
+        seedComment(18003, 10, 1, 8001, "另一条作者回复");
+        db.update("UPDATE video_stats SET comment_count=4 WHERE video_id=10");
+        db.update("INSERT INTO comment_watch_item(comment_id,video_id,state,category,approved_text,reply_id) VALUES (8001,10,'SENT','SUGGESTED','值守发送的回复',18001)");
+
+        doAnswer(call -> {
+            long videoId = call.getArgument(1);
+            long replyId = call.getArgument(2);
+            List<Long> deletedIds = CommentThreads.ids(db, videoId, List.of(replyId), true);
+            for (long deletedId : deletedIds) db.update("DELETE FROM comment WHERE comment_id=?", deletedId);
+            int remaining = db.queryForObject("SELECT COUNT(*) FROM comment WHERE video_id=?", Integer.class, videoId);
+            db.update("UPDATE video_stats SET comment_count=? WHERE video_id=?", remaining, videoId);
+            return deletedIds.size();
+        }).when(comments).deleteCreatorReply(1L, 10L, 18001L);
+
+        assertThrows(BusinessException.class, () -> watch.retract(2, 10, 8001));
+        assertEquals("SENT", item(8001).state());
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM comment WHERE comment_id=8001", Integer.class));
+        assertEquals(3, db.queryForObject("SELECT COUNT(*) FROM comment WHERE comment_id IN (18001,18002,18003)", Integer.class));
+        db.update("UPDATE comment_watch_item SET reply_id=18002 WHERE comment_id=8001");
+        assertThrows(BusinessException.class, () -> watch.retract(1, 10, 8001));
+        assertEquals(3, db.queryForObject("SELECT COUNT(*) FROM comment WHERE comment_id IN (18001,18002,18003)", Integer.class));
+        db.update("UPDATE comment_watch_item SET reply_id=18001 WHERE comment_id=8001");
+
+        var result = watch.retract(1, 10, 8001);
+        assertEquals("RETRACTED", result.state());
+        assertEquals(2, result.deletedReplyCount());
+        assertFalse(result.alreadyRetracted());
+        assertEquals("RETRACTED", item(8001).state());
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM comment WHERE comment_id=8001", Integer.class));
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM comment WHERE comment_id=18003", Integer.class));
+        assertEquals(2, db.queryForObject("SELECT comment_count FROM video_stats WHERE video_id=10", Integer.class));
+        assertEquals("值守发送的回复", item(8001).approvedText());
+
+        var history = watch.view(1, 10, null, "history", 1, false, "retracted");
+        assertEquals(1, history.counts().history());
+        assertEquals(1, history.items().size());
+        assertEquals("RETRACTED", history.items().get(0).state());
+        assertEquals("RETRACTED", watch.deliveryStatus(1, 10, 8001).state());
+        assertTrue(watch.retract(1, 10, 8001).alreadyRetracted());
+        assertThrows(BusinessException.class, () -> watch.approve(1, 10, 8001, "重复发送"));
+        verify(comments, times(1)).deleteCreatorReply(1L, 10L, 18001L);
+    }
+
     private static void loadCommentWatchTablesFromSchema(JdbcTemplate targetDb) throws Exception {
         String schema = java.nio.file.Files.readString(java.nio.file.Path.of("deploy/site/business-schema.sql"));
         for (String table : List.of(

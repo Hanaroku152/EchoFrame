@@ -29,6 +29,7 @@ const emit = defineEmits([
   "input",
   "dismiss",
   "submit",
+  "retract",
 ]);
 
 const authorName = computed(() => props.item.authorNickname || "用户");
@@ -215,15 +216,31 @@ const submitDisabled = computed(
     <div
       v-else-if="
         (item.playerReplied && item.playerReplyText) ||
-        ((item.state === 'SENT' || item.state === 'APPROVED') && item.approvedText)
+        ((item.state === 'SENT' || item.state === 'RETRACTED' || item.state === 'APPROVED') && item.approvedText)
       "
       class="history-reply-quote"
     >
       <span>{{
-        item.playerReplied && item.playerReplyText
+        item.state === 'RETRACTED' && item.approvedText
+          ? '已撤回的值守回复：' + item.approvedText
+          : item.state === 'SENT' && item.approvedText
+          ? '值守回复：' + item.approvedText
+          : item.playerReplied && item.playerReplyText
           ? `播放页回复：${item.playerReplyText}`
           : `回复内容：${item.approvedText}`
       }}</span>
+      <button
+        v-if="item.state === 'SENT' && item.replyId"
+        type="button"
+        class="btn btn-sm history-retract-btn"
+        :disabled="saving || undoingActive"
+        @click="emit('retract', item, $event)"
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 4 3 10l6 6M4 10h10a7 7 0 0 1 7 7v2" />
+        </svg>
+        撤回回复
+      </button>
     </div>
   </article>
 </template>
@@ -291,7 +308,10 @@ const submitDisabled = computed(
 .reply-input.is-invalid { border-color: var(--red); background: #fffafa; }
 .reply-input:disabled { background: #e9ebef; color: #5c6472; cursor: not-allowed; }
 .char-counter-inline { position: absolute; right: 9px; top: 50%; transform: translateY(-50%); font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.history-reply-quote { margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: #f8fafc; border: 1px solid #e2e8f0; font-size: 12.5px; color: var(--text-sub); overflow-wrap: anywhere; }
+.history-reply-quote { margin-top: 6px; padding: 6px 10px; border-radius: 6px; background: #f8fafc; border: 1px solid #e2e8f0; font-size: 12.5px; color: var(--text-sub); overflow-wrap: anywhere; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.history-reply-quote > span { min-width: 0; flex: 1 1 220px; }
+.btn.history-retract-btn { flex: none; margin-left: auto; border-color: #b7d0ff; color: #1852cd; min-height: 34px; border-radius: 8px; }
+.btn.history-retract-btn:hover:not(:disabled) { background: #eaf2ff; border-color: #2261eb; }
 .tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 500; padding: 2px 7px; border-radius: 4px; white-space: nowrap; border: 1px solid transparent; }
 .tag-red { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
 .tag-amber { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
