@@ -32,7 +32,7 @@
       </div>
     </header>
     <nav class="creator-navigation" aria-label="创作中心">
-      <router-link v-if="companionEnabled" to="/platform/companion"><ChatDotRound /><span>Echo Dots</span></router-link>
+      <router-link v-if="echoEnabled" to="/agent"><ChatDotRound /><span>Echo-Dots</span></router-link>
       <span class="navigation-section">内容管理</span
       ><router-link to="/platform/manuscripts"
         ><VideoCamera /><span>稿件管理</span></router-link
@@ -128,7 +128,7 @@ export default {
   data() {
     return {
       platformAvatarFailed: false,
-        companionEnabled: process.env.VUE_APP_COMPANION === 'true' && process.env.VUE_APP_PAGES !== 'true',
+      echoEnabled: process.env.VUE_APP_PAGES !== 'true',
       loggingOut: false,
       logoutSeq: 0,
       isUnmounted: false,

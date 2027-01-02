@@ -1,11 +1,11 @@
 <template>
-  <button v-if="isHome && !visible" title="打开个人助手" class="assistant-launcher" :class="{ 'assistant-launcher--home': isHome, 'assistant-launcher--expanded': isHome && !pageScrolled }" @click="assistant.show()" aria-label="打开个人助手"><EchoMark /><span v-if="isHome" class="assistant-launcher__label">个人助手</span></button>
-  <Transition name="assistant-panel" :css="allowedPage"><section ref="panel" v-show="visible" class="assistant-host" :style="fullPage ? undefined : drawerStyle" :class="{ 'assistant-full': fullPage, 'assistant-drawer': !fullPage }" aria-label="个人助手" @keydown.esc="dismiss">
-    <template v-if="!users.isLogin"><div class="assistant-login"><h2>你的个人助手</h2><p>{{ users.sessionExpired ? '登录状态已失效，请重新登录后继续。' : '登录后开始对话，历史记录仅对你可见。' }}</p><button @click="users.updateDialogVisible(true)">登录</button><button @click="assistant.open = false">收起</button></div></template>
+  <button ref="launcher" v-if="isHome && !visible" title="打开 Echo-Dots" class="assistant-launcher" :class="{ 'assistant-launcher--home': isHome, 'assistant-launcher--expanded': isHome && !pageScrolled }" @click="assistant.show()" aria-label="打开 Echo-Dots"><EchoMark /><span v-if="isHome" class="assistant-launcher__label">Echo-Dots</span></button>
+  <Transition name="assistant-panel" :css="allowedPage"><section ref="panel" v-show="visible" class="assistant-host" :style="fullPage ? undefined : drawerStyle" :class="{ 'assistant-full': fullPage, 'assistant-drawer': !fullPage }" aria-label="Echo-Dots" @keydown.esc="dismiss">
+    <template v-if="!users.isLogin"><div class="assistant-login"><h2>Echo-Dots</h2><p>{{ users.sessionExpired ? '登录状态已失效，请重新登录后继续。' : '登录后开始对话，历史记录仅对你可见。' }}</p><button @click="users.updateDialogVisible(true)">登录</button><button @click="closeDrawer(true)">收起</button></div></template>
     <template v-else>
       <p v-if="capabilityError" class="assistant-access-note" role="alert">{{ capabilityError }} <button @click="refreshCapabilities">重试</button></p>
       <p v-else-if="!pages && pageVideo && !readable && !checking" class="assistant-access-note">当前视频不可供助手读取，可继续通用对话。</p>
-      <AgentWorkspace v-if="mounted && route.name !== 'Companion'" :key="ownerKey" managed :embedded="!fullPage" :creator="creator" :context-pending="checking || !!capabilityError" :video-title="pageMetadata.title || ''" :playback-ms="pageMetadata.playbackMs" :video-id="readable ? pageVideo : ''" @close="assistant.open = false" @expand="router.push({ path: '/agent', query: pageVideo ? { videoId: pageVideo } : {} })" />
+      <AgentWorkspace v-if="mounted && allowedPage" :key="ownerKey" managed :embedded="!fullPage" :creator="creator" :context-pending="checking || !!capabilityError" :video-title="pageMetadata.title || ''" :playback-ms="pageMetadata.playbackMs" :video-id="readable ? pageVideo : ''" @close="closeDrawer(true)" @expand="expandToStandalone" />
     </template>
   </section></Transition>
 </template>
@@ -22,14 +22,32 @@ import { getAssistantCapabilities } from '@/api/agent'
 import { watchAssistantCapabilities } from '@/lib/assistant-capabilities.mjs'
 const pages = process.env.VUE_APP_PAGES === 'true'
 const AgentWorkspace = defineAsyncComponent(() => import('@/views/agent/AgentWorkspace.vue'))
-function dismiss(event) { if (!event.isComposing && event.keyCode !== 229) assistant.open = false }
+function closeDrawer(restoreFocus = false) {
+  assistant.open = false
+  if (restoreFocus && isHome.value) nextTick(() => launcher.value?.focus())
+}
+function dismiss(event) { if (!event.isComposing && event.keyCode !== 229) closeDrawer(true) }
+function expandToStandalone() {
+  assistant.returnTo = {
+    path: route.fullPath,
+    videoId: pageVideo.value,
+    playbackMs: pageMetadata.value?.playbackMs ?? null,
+    scrollY: window.scrollY || 0,
+  }
+  assistant.open = false
+  const query = {}
+  if (pageVideo.value) query.videoId = pageVideo.value
+  if (assistant.runId) query.runId = assistant.runId
+  router.push({ path: '/agent', query })
+}
 const route = useRoute(), router = useRouter(), users = useUserStore(), assistant = useAssistantStore()
+const launcher = ref(null)
 const mounted = ref(false)
-const fullPage = computed(() => route.name === 'AgentWorkspace')
+const fullPage = computed(() => pages && route.name === 'AgentWorkspace')
 const isHome = computed(() => route.name === 'Index')
 const pageScrolled = ref(window.scrollY > 360)
 function measureScroll() { pageScrolled.value = window.scrollY > 360 }
-const allowedPage = computed(() => route.name !== 'TraceWorkspace' && route.name !== 'Companion')
+const allowedPage = computed(() => route.name !== 'TraceWorkspace' && route.name !== 'Companion' && !(!pages && route.name === 'AgentWorkspace'))
 const visible = computed(() => allowedPage.value && (fullPage.value || assistant.open))
 const ownerKey = computed(() => principalKey(users.user))
 const accountKey = computed(() => JSON.stringify([principalKey(users.user), users.user.token || '']))
@@ -66,7 +84,7 @@ function observePage() {
 }
 function outside(event) {
   if (visible.value && !fullPage.value && !panel.value?.contains(event.target)
-      && !event.target.closest('.assistant-launcher,.el-overlay,.el-popper')) assistant.open = false
+      && !event.target.closest('.assistant-launcher,.el-overlay,.el-popper')) closeDrawer(false)
 }
 onMounted(() => { document.addEventListener('pointerdown', outside); window.addEventListener('resize', measureDrawer); window.addEventListener('scroll', measureScroll, { passive: true }) })
 onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside); window.removeEventListener('resize', measureDrawer); window.removeEventListener('scroll', measureScroll); playerObserver?.disconnect(); pageObserver?.disconnect(); cancelAnimationFrame(geometryFrame) })
@@ -79,11 +97,6 @@ const { readable, creator, checking, error: capabilityError, refresh: refreshCap
 onBeforeUnmount(stopCapabilities)
 watch([visible, accountKey], () => {
   if (!visible.value || !users.isLogin) return
-  if (isHome.value && router.hasRoute('Companion')) {
-    assistant.open = false
-    router.push({ name: 'Companion' })
-    return
-  }
   mounted.value = true
 }, { immediate: true })
 watch(() => route.query.assistant, value => { if (value === '1') assistant.show() }, { immediate: true })

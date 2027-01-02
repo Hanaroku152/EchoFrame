@@ -1,0 +1,63 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import {
+  buildDirectGoalPayload,
+  classifyGoalProposal,
+  formatGoalReceipt,
+} from '../src/agent/echo-goal-proposal.mjs'
+
+test('explicit delegation with unique video produces DIRECT_CREATE payload and receipt', () => {
+  const proposal = { action: 'CREATE', video: '1001', objective: '声音太小' }
+  const classified = classifyGoalProposal(proposal)
+  assert.equal(classified.kind, 'DIRECT_CREATE')
+  assert.equal(classified.video, '1001')
+  assert.equal(classified.objective, '声音太小')
+
+  const payload = buildDirectGoalPayload({
+    video: classified.video,
+    objective: classified.objective,
+    sessionId: 'sess-1',
+    runId: 'run-123',
+  })
+  assert.deepEqual(payload, {
+    video: '1001',
+    consent: true,
+    sessionId: 'sess-1',
+    request: 'run-123',
+    objective: '声音太小',
+  })
+
+  const receipt = formatGoalReceipt({ video: '1001', title: 'JDK 安装教程', objective: '声音太小' })
+  assert.match(receipt, /JDK 安装教程/)
+  assert.match(receipt, /1001/)
+  assert.match(receipt, /声音太小/)
+})
+
+test('ambiguous delegation stays in CLARIFY_VIDEO and never creates directly', () => {
+  const missing = classifyGoalProposal({ action: 'CREATE' })
+  assert.equal(missing.kind, 'CLARIFY_VIDEO')
+  assert.deepEqual(missing.candidates, [])
+  assert.equal(buildDirectGoalPayload({ video: missing.video, runId: 'run-1' }), null)
+
+  const multi = classifyGoalProposal({ action: 'CREATE', candidates: ['1001', '1002'], objective: '声音' })
+  assert.equal(multi.kind, 'CLARIFY_VIDEO')
+  assert.deepEqual(multi.candidates, ['1001', '1002'])
+  assert.equal(buildDirectGoalPayload({ video: multi.video, runId: 'run-2' }), null)
+})
+
+test('dual-mode VUE_APP_COMPANION branches are removed from router, host and creator nav', () => {
+  const routerSrc = fs.readFileSync(new URL('../src/router/index.js', import.meta.url), 'utf8')
+  const hostSrc = fs.readFileSync(new URL('../src/components/agent/AssistantHost.vue', import.meta.url), 'utf8')
+  const platformSrc = fs.readFileSync(new URL('../src/views/platform/PlatformView.vue', import.meta.url), 'utf8')
+  const workspaceSrc = fs.readFileSync(new URL('../src/views/agent/AgentWorkspace.vue', import.meta.url), 'utf8')
+
+  assert.doesNotMatch(routerSrc, /VUE_APP_COMPANION/)
+  assert.doesNotMatch(hostSrc, /VUE_APP_COMPANION/)
+  assert.doesNotMatch(platformSrc, /VUE_APP_COMPANION/)
+  assert.match(routerSrc, /path:\s*'\/platform\/companion'[\s\S]*redirect:/)
+  assert.match(routerSrc, /path:\s*'\/agent'[\s\S]*CompanionPage\.vue/)
+  assert.match(platformSrc, /to="\/agent"/)
+  assert.match(workspaceSrc, /name="goal-draft"/)
+  assert.doesNotMatch(workspaceSrc, /v-if="companion && turn\.runId === activeRunId/)
+})

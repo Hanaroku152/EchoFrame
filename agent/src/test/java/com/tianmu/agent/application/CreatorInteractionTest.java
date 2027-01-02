@@ -107,7 +107,11 @@ class CreatorInteractionTest {
         assertFalse(parser.prepare("帮我盯着评论，重点关注和视频1002比较的留言",null).orElseThrow()
                 .request().specification().conditions().containsKey("video"));
         assertFalse(parser.prepare("帮我盯着评论",null).orElseThrow().request().specification().conditions().containsKey("video"));
-        assertFalse(parser.prepare("关注视频1001和视频1002的评论",page).orElseThrow().request().specification().conditions().containsKey("video"));
+        var multi = parser.prepare("关注视频1001和视频1002的评论",page).orElseThrow().request().specification().conditions();
+        assertFalse(multi.containsKey("video"));
+        assertEquals(List.of("1001","1002"),multi.get("candidates"));
+        var viewerPage = new RequestContext("1001","",null,null,new RequestContext.ViewerInput("volume",List.of("以后帮我盯着视频1001的评论")));
+        assertTrue(parser.prepare("以后帮我盯着视频1001的评论",viewerPage).isEmpty());
     }
 
     @Test void mainSessionSupportsEmptyHistoryAndKeepsTopicsSeparate() throws Exception {

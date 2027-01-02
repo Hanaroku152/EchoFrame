@@ -1,13 +1,22 @@
 <template>
   <AgentWorkspace companion creator :deliveries="findings?.timeline" :older-deliveries="findings?.hasOlder"
-    @open-delivery="findings?.openDelivery($event)" @older-deliveries="findings?.loadEarlier()" @show-chat="openTab('feed')" :class="{ panel: settings || editing || tab === 'activity' }">
-    <template #controls="{ newChat, busy: running }">
-      <button class="portrait" aria-label="Echo Dots 工作动态" :title="tab === 'activity' ? '返回发现' : '查看动态'" :aria-expanded="tab === 'activity'" @click="openTab(tab === 'activity' ? 'feed' : 'activity')">
+    @open-delivery="openFindingFromChat" @older-deliveries="findings?.loadEarlier()" @show-chat="openTab('chat')" :class="{ panel: settings || editing || tab === 'todos' || tab === 'watching' }">
+    <template #controls="{ newChat, busy: running, openMemory }">
+      <button class="portrait" aria-label="Echo-Dots" :title="tab === 'todos' ? '返回对话' : '查看待办'" :aria-expanded="tab === 'todos'" @click="openTab(tab === 'todos' ? 'chat' : 'todos')">
         <span class="face"><img src="@/assets/companion.jpg" alt="" width="78" height="78"></span>
-        <strong>Echo Dots<small v-if="running">正在处理…</small></strong>
+        <strong>Echo-Dots<small v-if="running">正在处理…</small></strong>
       </button>
       <div class="head-tools">
         <button aria-label="新对话" title="新对话" :disabled="running" @click="newChat"><EditPen /></button>
+        <details ref="menu" class="secondary-menu">
+          <summary aria-label="更多菜单" title="更多">•••</summary>
+          <div class="secondary-menu-list">
+            <button type="button" @click="openWatching">正在关注</button>
+            <button type="button" :disabled="busy || !!error" @click="closeMenu(); start()">添加关注视频</button>
+            <button v-if="openMemory" type="button" @click="closeMenu(); openMemory(menu)">管理个人记忆</button>
+            <router-link :to="returnLocation" @click="closeMenu">返回{{ returnLabel }} ↗</router-link>
+          </div>
+        </details>
       </div>
     </template>
     <template #prefix>
@@ -20,23 +29,53 @@
         <button v-for="item in suggestions" :key="item.text" :disabled="occupied" @click="pick(item); openTab('chat',focusChat)">{{ item.title }}</button>
       </div>
     </template>
-    <template #navigation="{ focusChat }">
-      <nav class="dock" aria-label="搭档工具">
-        <button aria-label="对话" title="对话" :aria-pressed="tab === 'chat' || tab === 'feed'" @click="openTab('chat',focusChat)">
+    <template #navigation="{ focusChat, openMemory }">
+      <nav class="dock" aria-label="Echo-Dots 视图">
+        <button aria-label="对话" title="对话" :aria-pressed="tab === 'chat'" @click="openTab('chat',focusChat)">
           <svg viewBox="0 0 24 24"><path d="M21.3 11.6c0 4.8-4.1 8.5-9.3 8.5-1.5 0-3-.3-4.2-.9L3 20.7l1.6-4.1a7.8 7.8 0 0 1-1.9-5C2.7 6.9 6.9 3.3 12 3.3s9.3 3.6 9.3 8.3Z"/></svg>对话
         </button>
-        <button aria-label="动态" title="检查记录" :aria-pressed="tab === 'activity'" @click="openTab('activity')">
-          <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="4"/><path d="m8 12 3 3 5-7"/></svg>动态
-        </button>
-        <button aria-label="任务" title="任务" :aria-pressed="settings && !editing" @click="toggle">
-          <svg viewBox="0 0 24 24"><path d="m5 3-3 5.3a1 1 0 0 0 .9 1.5h6a1 1 0 0 0 .9-1.5L6.8 3A1 1 0 0 0 5 3Z"/><rect x="14" y="3" width="7" height="7" rx="1.5" transform="rotate(45 17.5 6.5)"/><circle cx="6" cy="17.5" r="3.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/></svg>任务
+        <button aria-label="待办" title="跨视频待办" :aria-pressed="tab === 'todos'" @click="openTab('todos')">
+          <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="4"/><path d="m8 12 3 3 5-7"/></svg>待办<span v-if="findings?.pendingCount" class="dock-badge">{{ findings.pendingCount }}</span>
         </button>
       </nav>
+      <details class="secondary-menu secondary-menu--sidebar">
+        <summary>更多</summary>
+        <div class="secondary-menu-list">
+          <button type="button" :aria-pressed="tab === 'watching'" @click="openWatching">正在关注</button>
+          <button type="button" :disabled="busy || !!error" @click="start()">添加关注视频</button>
+          <button v-if="openMemory" type="button" @click="openMemory($event.currentTarget)">管理个人记忆</button>
+          <router-link :to="returnLocation">返回{{ returnLabel }} ↗</router-link>
+        </div>
+      </details>
     </template>
-    <template #goal-draft="{ proposal, runId }">
-      <p v-if="receipt?.runId === runId" role="status">{{ receipt.text }}</p>
-      <button v-else-if="proposal.action === 'CREATE'" type="button" class="review-task" :disabled="busy"
-        @click="start(proposal.video, runId, proposal.objective)">{{ proposal.video ? '核对视频 ' + proposal.video + ' 的授权范围' : '选择要关注的视频' }}</button>
+    <template #goal-draft="{ proposal, runId, sessionId }">
+      <div v-if="receipt?.runId === runId" class="goal-receipt" role="status">
+        <span>{{ receipt.text }}</span>
+        <button v-if="receipt.goalId && !receipt.stopped" type="button" class="review-task review-task--danger" :disabled="busy"
+          @click="stopCreatedGoal(receipt.goalId, runId)">停止</button>
+      </div>
+      <div v-else-if="dismissedProposals.has(runId)" class="goal-receipt" role="status">
+        <span>已取消本次关注设置。</span>
+      </div>
+      <div v-else-if="classifyGoalProposal(proposal).kind === 'DIRECT_CREATE'" class="task-proposal">
+        <span v-if="autoCreatingRunId === runId" role="status">正在创建关注任务…</span>
+        <template v-else>
+          <button type="button" class="review-task" :disabled="busy"
+            @click="directCreateGoal(proposal, runId, sessionId)">直接关注视频 {{ proposal.video }}{{ proposal.objective ? '（重点：' + proposal.objective + '）' : '' }}</button>
+          <button type="button" class="review-task review-task--muted" :disabled="busy"
+            @click="start(proposal.video, runId, proposal.objective)">手动核对范围</button>
+          <button type="button" class="review-task review-task--muted" :disabled="busy"
+            @click="dismissProposal(runId)">取消</button>
+        </template>
+      </div>
+      <div v-else-if="classifyGoalProposal(proposal).kind === 'CLARIFY_VIDEO'" class="task-proposal goal-clarify-card">
+        <button v-for="vid in classifyGoalProposal(proposal).candidates" :key="vid" type="button" class="review-task" :disabled="busy"
+          @click="directCreateGoal({ ...proposal, video: vid }, runId, sessionId)">关注视频 {{ vid }}</button>
+        <button type="button" class="review-task" :disabled="busy"
+          @click="start('', runId, proposal.objective)">选择要关注的视频</button>
+        <button type="button" class="review-task review-task--muted" :disabled="busy"
+          @click="dismissProposal(runId)">取消</button>
+      </div>
       <button v-else-if="proposal.action === 'LIST'" type="button" class="review-task" @click="toggle">查看关注任务</button>
       <div v-else-if="operations[proposal.action]" class="task-proposal">
         <p>{{ operations[proposal.action].description }}</p>
@@ -46,11 +85,11 @@
       </div>
     </template>
     <template #opening="{ busy: chatting, sessionId, sessionPending }">
-    <section ref="home" class="companion" aria-label="Echo Dots">
+    <section ref="home" class="companion" aria-label="Echo-Dots">
     <p v-if="error" role="alert">{{ error }} <button @click="refresh" :disabled="busy">刷新</button></p>
-    <template v-if="!settings && !editing && !busy && !error">
-      <CompanionFindings v-if="active.length" ref="findings" :session-id="sessionId" :activity="tab === 'activity'" :goals="active" :chatting="chatting" />
-      <p v-else class="empty">{{ emptyMessage }}</p>
+    <template v-if="!editing && !busy && !error">
+      <CompanionFindings v-if="active.length" ref="findings" :session-id="sessionId" :mode="tab === 'todos' ? 'todos' : tab === 'watching' ? 'activity' : 'chat'" :goals="active" :chatting="chatting" @open-todos="openTab('todos')" />
+      <p v-else-if="!settings" class="empty">{{ emptyMessage }}</p>
     </template>
     <div v-if="!editing && !busy && !error && (settings || !goals.length)" class="task-heading">
       <h2 v-if="settings">关注的视频</h2>
@@ -124,6 +163,9 @@ import CompanionFindings from './CompanionFindings.vue'
 import CompanionSchedule from './CompanionSchedule.vue'
 import { agentUser, companionGoals, companionSchedule, getMyVideos } from '@/api/agent'
 import { createVideoPickerSearch } from '@/agent/video-picker.mjs'
+import { buildReturnLocation } from '@/agent/drawer-handoff.mjs'
+import { buildDirectGoalPayload, classifyGoalProposal, formatGoalReceipt } from '@/agent/echo-goal-proposal.mjs'
+import { useAssistantStore } from '@/store/assistant'
 
 function expiry(utc) {
   const date = new Date(utc.replace(' ', 'T').slice(0,19) + 'Z')
@@ -134,11 +176,30 @@ const findings = ref(null)
 const goals = ref([]), busy = ref(false), error = ref(''), editing = ref(false)
 const settings = ref(false), home = ref(null)
 const active = computed(() => goals.value.filter(g => g.state === 'ACTIVE'))
+const assistant = useAssistantStore()
+const menu = ref(null)
+const returnLocation = computed(() => buildReturnLocation(assistant.returnTo, String(route.query.videoId || '')))
+const returnLabel = computed(() => (assistant.returnTo?.videoId || route.query.videoId ? '视频' : '网站'))
+function closeMenu() { if (menu.value) menu.value.open = false }
+function openWatching() {
+  closeMenu()
+  tab.value = 'watching'
+  settings.value = true
+  close()
+  nextTick(() => home.value?.scrollIntoView({ block: 'start' }))
+}
+function openFindingFromChat(row) {
+  assistant.selectedFinding = row?.finding || null
+  tab.value = 'todos'
+  settings.value = false
+  close()
+  nextTick(() => findings.value?.openDelivery(row))
+}
 const emptyMessage = computed(() => {
-  if (!goals.value.length) return '我是 Echo Dots，想先看哪期视频的反馈？'
-  if (goals.value.some(g => g.state === 'EXPIRED')) return '授权已到期，检查已停止。请到任务中重新授权。'
-  if (goals.value.some(g => g.state === 'PAUSED')) return '检查已暂停，可在任务中恢复。'
-  return '暂时没有可检查的视频。请到任务中查看授权状态。'
+  if (!goals.value.length) return '我是 Echo-Dots，想先看哪期视频的反馈？'
+  if (goals.value.some(g => g.state === 'EXPIRED')) return '授权已到期，检查已停止。请到「正在关注」中重新授权。'
+  if (goals.value.some(g => g.state === 'PAUSED')) return '检查已暂停，可在「正在关注」中恢复。'
+  return '暂时没有可检查的视频。请到「正在关注」中查看状态。'
 })
 const tab = ref('chat')
 const add = ref(null)
@@ -150,18 +211,72 @@ watch(() => route.query.runId, () => {
   tab.value = 'chat'
 })
 function openTab(name, focusChat) {
+  closeMenu()
   settings.value = false
   close()
   tab.value = name
-  nextTick(() => name === 'chat' ? focusChat() : home.value?.scrollIntoView({block:'start'}))
+  nextTick(() => name === 'chat' && focusChat ? focusChat() : home.value?.scrollIntoView({block:'start'}))
 }
 function toggle() {
-  tab.value = settings.value || editing.value ? 'feed' : 'settings'
-  settings.value = !settings.value && !editing.value
-  close()
-  nextTick(() => home.value?.scrollIntoView({ block: 'start' }))
+  if (settings.value && !editing.value) openTab('chat')
+  else openWatching()
 }
 const draftRun = ref(''), automatic = ref(false), receipt = ref(null)
+const autoCreatingRunId = ref('')
+const dismissedProposals = ref(new Set())
+function dismissProposal(runId) {
+  const next = new Set(dismissedProposals.value)
+  next.add(runId)
+  dismissedProposals.value = next
+}
+async function directCreateGoal(proposal, runId, sessionId) {
+  if (busy.value) return
+  const payload = buildDirectGoalPayload({
+    video: proposal.video,
+    objective: proposal.objective,
+    sessionId,
+    runId,
+  })
+  if (!payload) return
+  autoCreatingRunId.value = runId
+  controller = new AbortController()
+  const { signal } = controller
+  busy.value = true
+  error.value = ''
+  try {
+    const res = await companionGoals(payload, null, signal)
+    if (signal.aborted) return
+    let goalId = ''
+    try { goalId = await res.json() } catch { /* optional json id */ }
+    const data = await companionGoals(null, null, signal)
+    if (signal.aborted) return
+    goals.value = data
+    const created = data.find(g => String(g.id) === String(goalId)) || data.find(g => String(g.video) === String(payload.video) && g.state === 'ACTIVE')
+    receipt.value = {
+      runId,
+      goalId: created?.id || goalId || '',
+      stopped: false,
+      text: formatGoalReceipt({ video: payload.video, title: created?.title || '', objective: payload.objective }),
+    }
+  } catch {
+    if (!signal.aborted) {
+      error.value = '未能直接创建关注，请核对视频归属或重试。'
+    }
+  } finally {
+    if (!signal.aborted) {
+      busy.value = false
+      autoCreatingRunId.value = ''
+    }
+  }
+}
+async function stopCreatedGoal(goalId, runId) {
+  const target = goals.value.find(g => String(g.id) === String(goalId))
+  if (!target || busy.value) return
+  await update({ version: target.version, state: 'PAUSED' }, target.id)
+  if (goals.value.some(g => g.id === target.id && g.state === 'PAUSED')) {
+    receipt.value = { runId, goalId: target.id, stopped: true, text: `已停止关注《${target.title || '视频 ' + target.video}》。` }
+  }
+}
 const operations = {
   PAUSED: { from: 'ACTIVE', label: '确认暂停', description: '暂停后停止读取新反馈，已有发现仍保留。' },
   ACTIVE: { from: 'PAUSED', label: '确认恢复', description: '恢复后可以手动检查，自动检查需另行开启。' },
@@ -230,7 +345,7 @@ function close() {
   videos.cancel()
   draftRun.value = ''
   editing.value = false
-  if (tab.value === 'create') tab.value = settings.value ? 'settings' : 'feed'
+  if (tab.value === 'create') tab.value = settings.value ? 'watching' : 'chat'
 }
 async function update(body, id) {
   if (busy.value) return
@@ -307,8 +422,11 @@ onBeforeUnmount(reset)
 <style scoped>
 .panel :deep(.workspace-content > :not(.companion)),
 .panel :deep(.composer-wrap > :not(.dock)) {display:none;}
-.task-proposal {display:grid;gap:10px;justify-items:start;}
+.task-proposal {display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
+.goal-receipt {display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:8px 12px;border-radius:14px;background:#f3f7fc;color:#141415;font-size:14px;}
 .review-task {font:inherit;color:#126ac4;background:#eef6ff;border:0;border-radius:18px;padding:10px 16px;cursor:pointer;overflow-wrap:anywhere;}
+.review-task--muted {background:#f2f3f5;color:#52565c;}
+.review-task--danger {background:#fdeeee;color:#a12b2b;padding:6px 12px;}
 .review-task:disabled {opacity:.55;cursor:default;}
 .head-tools,.dock,.portrait strong {background:linear-gradient(#f6f6f7,#fff);border:1px solid #dedfe1;box-shadow:inset 0 1px 3px #00000006,0 3px 13px #00000006;}
 .head-tools,.dock {display:flex;align-items:center;border-radius:40px;}
@@ -325,6 +443,16 @@ onBeforeUnmount(reset)
 .portrait small {font-weight:400;font-size:15px;color:#62656b;}
 .dock {margin:9px auto 0;padding:3px;max-width:300px;}
 .dock button {flex:1;height:44px;gap:5px;font-size:14px;}
+.dock-badge {display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:#0065d6;color:#fff;font-size:12px;font-weight:600;margin-left:4px;}
+.secondary-menu {position:relative;}
+.secondary-menu summary {list-style:none;cursor:pointer;padding:8px 12px;border-radius:12px;color:var(--workbench-muted);font-size:14px;}
+.secondary-menu summary:hover {background:#ecedef;color:var(--workbench-ink);}
+.secondary-menu-list {display:grid;gap:4px;min-width:148px;padding:6px;background:var(--workbench-raised,#fff);border:1px solid #dedfe1;border-radius:14px;box-shadow:0 6px 20px #171c2714;z-index:10;}
+.head-tools .secondary-menu-list {position:absolute;right:0;top:100%;margin-top:6px;}
+.secondary-menu-list button,.secondary-menu-list a {display:flex;align-items:center;width:100%;padding:8px 12px;border:0;border-radius:10px;background:none;color:#141415;font:inherit;font-size:14px;text-align:left;cursor:pointer;text-decoration:none;}
+.secondary-menu-list button:hover,.secondary-menu-list a:hover {background:#ecedef;}
+.secondary-menu--sidebar {margin:0 0 18px;}
+.secondary-menu--sidebar .secondary-menu-list {position:static;box-shadow:none;margin-top:4px;}
 .dock svg {width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
 .head-tools button:hover,.dock button:hover,.dock button[aria-pressed=true],.add:hover {background:#ecedef;}
 .ideas {display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin-top:10px;}

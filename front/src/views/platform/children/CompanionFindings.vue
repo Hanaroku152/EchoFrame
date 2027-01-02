@@ -1,15 +1,18 @@
 <template>
   <section class="feed" :aria-busy="busy || working" :inert="busy || working || undefined">
     <p v-if="error" role="alert">{{ error }} <button @click="load()" :disabled="busy">刷新</button></p>
-    <button v-if="!activity && collapsed" class="summary" @click="collapsed = false">
+    <button v-if="isChat && collapsed" class="summary" @click="$emit('open-todos')">
       <span v-if="busy || incomplete">{{ headline }}</span>
-      <span v-else>查看发现 · {{ pending.length }} 条待处理</span> <span v-if="ready.length"> · 有新回访</span> ›
+      <span v-else>查看待办 · {{ pending.length }} 条待处理</span> <span v-if="ready.length"> · 有新回访</span> ›
     </button>
-    <template v-else-if="!activity">
+    <template v-else-if="!isActivity">
     <div class="bar">
-      <h2 aria-live="polite">{{ headline }}</h2>
-      <button v-if="others.length" class="quiet" :aria-expanded="showOthers" @click="showOthers = !showOthers">
-        {{ showOthers ? '收起其他发现' : '其他发现 ' + others.length }}
+      <h2 aria-live="polite">{{ isTodos ? (pending.length ? '待办 · ' + pending.length + ' 条' : '暂时没有待办') : headline }}</h2>
+      <button v-if="others.length && isTodos" class="quiet" :aria-expanded="showOthers" @click="showOthers = !showOthers">
+        {{ showOthers ? '收起已处理' : '已处理 ' + others.length }}
+      </button>
+      <button v-else-if="isChat && remainingPending > 0" class="quiet" @click="$emit('open-todos')">
+        另有 {{ remainingPending }} 条待办 ›
       </button>
     </div>
 
@@ -33,10 +36,9 @@
         </details>
       </div>
       <button class="finding" :aria-expanded="opened === key" @click="expand(goal,id,key,item)">{{ item.title }}</button>
-      <p v-if="key === (opened || first?.key) && (counts?.comments || counts?.danmaku)" class="counts">
+      <p v-if="key === (opened || first?.key) && counts && formatSourceCounts(counts)" class="counts">
         <span v-if="counts.incomplete">本次核实</span>
-        <span v-if="counts.comments">{{ counts.comments }} 位评论观众</span>
-        <span v-if="counts.danmaku">{{ counts.danmaku }} 位弹幕观众</span>
+        <span>{{ formatSourceCounts(counts) }}</span>
       </p>
       <template v-if="!opened && key === first?.key && preview">
         <blockquote>
@@ -60,7 +62,7 @@
             <details v-if="detail.actions?.length" class="history">
               <summary>最近处理 · {{ actionLabel(detail.actions[0]) }}</summary>
               <router-link v-for="entry in detail.actions" :key="entry.runId"
-                :to="{ name: 'Companion', query: { runId: entry.runId, videoId: goal.video } }">
+                :to="{ name: route.name === 'Companion' ? 'Companion' : 'AgentWorkspace', query: { runId: entry.runId, videoId: goal.video } }">
                 {{ actionLabel(entry) }} · 查看对话
               </router-link>
             </details>
@@ -96,17 +98,17 @@
           </template>
         </div>
       </article>
-    <button v-if="pending.length > 1" class="quiet" :aria-expanded="showAll" @click="showAll = !showAll">
-      {{ showAll ? '收起' : '还有 ' + (pending.length - 1) + ' 条待处理' }}
+    <button v-if="isChat && remainingPending > 0" class="quiet" @click="$emit('open-todos')">
+      另有 {{ remainingPending }} 条待办 ›
     </button>
     <template v-if="!showOthers">
       <CompanionFollowup v-for="entry in ready.slice(0,1)" :key="entry.key" :goal="entry.goal" :goals="goals" :finding="entry.id"
         :title="entry.item.title" state="READY" @dismiss="dismissed.add(entry.key)" />
     </template>
     </template>
-    <h3 v-if="activity">工作动态</h3>
-    <div :class="{ 'panel-card': activity }">
-    <div v-if="activity || (!collapsed && (!last || error || message))" class="tools">
+    <h3 v-if="isActivity">检查记录</h3>
+    <div :class="{ 'panel-card': isActivity }">
+    <div v-if="isActivity || (!collapsed && (!last || error || message))" class="tools">
       <select v-if="goals.length > 1" v-model="selected" aria-label="选择视频" :disabled="busy">
         <option v-for="g in goals" :key="g.id" :value="g.id">{{ g.title }}{{ goals.some(other => other.id !== g.id && other.title === g.title) ? " · " + g.video : "" }}</option>
       </select>
@@ -115,8 +117,8 @@
         {{ retry.has(goal.id) ? '核对检查结果' : last?.outcome === 'MORE' ? '继续检查' : '立即检查' }}
       </button>
     </div>
-    <p v-if="data && message && (activity || !collapsed)" role="status">{{ message }}</p>
-    <ol v-if="activity && last" class="timeline">
+    <p v-if="data && message && (isActivity || !collapsed)" role="status">{{ message }}</p>
+    <ol v-if="isActivity && last" class="timeline">
       <li v-for="item in data.activity" :key="item.started">
         <time>{{ localTime(item.started) }}</time>
         <strong>{{ labels[item.outcome] }}</strong>
@@ -131,7 +133,17 @@
 </template>
 
 <script setup>
+/* global defineProps, defineEmits, defineExpose */
 import { timestamp } from '@/agent/delivery-timeline.mjs'
+import {
+  RESPONSE_LABELS,
+  applyFindingResponse,
+  buildChatDeliveries,
+  collectFindings,
+  formatSourceCounts,
+  partitionFindings,
+  selectPrimaryCard,
+} from '@/agent/echo-todos.mjs'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CompanionFollowup from './CompanionFollowup.vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -144,7 +156,11 @@ function actionLabel({ action, status, draftState }) {
   return kind + ' · ' + (draft || result || '进行中')
 }
 const labels = { AUTO_LIMIT: '自动检查额度已用完，仍可手动检查', FAILED: '检查失败，请重试', RUNNING: '正在检查', MORE: '还有反馈待核对', DEFERRED: '今天的检查次数已用完，明天继续', DONE: '检查完成' }
-const props = defineProps({ goals: { type: Array, required: true }, chatting: Boolean, activity: Boolean, sessionId: String })
+const props = defineProps({ goals: { type: Array, required: true }, chatting: Boolean, activity: Boolean, mode: { type: String, default: '' }, sessionId: String })
+const emit = defineEmits(['open-todos', 'finding-updated'])
+const isActivity = computed(() => props.mode === 'activity' || (!props.mode && props.activity))
+const isTodos = computed(() => props.mode === 'todos')
+const isChat = computed(() => !isActivity.value && !isTodos.value)
 const selected = ref(props.goals[0].id)
 const goal = computed(() => props.goals.find(g => g.id === selected.value) || props.goals[0])
 const summaries = ref(new Map())
@@ -165,35 +181,24 @@ watch(() => route.query.runId, id => { collapsed.value = !!id }, { immediate: tr
 const handling = ref(false), action = ref('CHECK'), requestId = ref(''), note = ref(''), actionError = ref(''), working = ref(false)
 const session = new AbortController()
 let lookup, timer
-const responses = { DONE: '已处理', INACCURATE: '不准确', MUTED: '已静音' }
-const showOthers = ref(false), showAll = ref(false)
-const entries = computed(() => props.goals.flatMap(goal => {
-  const data = summaries.value.get(goal.id)
-  if (!data) return []
-  const findings = Object.fromEntries(Object.entries(data.findings).map(([id,title]) => [id,{ title }]))
-  return Object.entries({ ...findings, ...data.inbox }).map(([id,item]) => ({
-    goal, data, id, item, key: goal.id + ':' + id
-  }))
-}))
-const pending = computed(() => entries.value.filter(e => e.item.response === 'OPEN' || !e.data.inbox)
-  .sort((a,b) => Number(!!b.item.unread) - Number(!!a.item.unread)))
-const others = computed(() => entries.value.filter(e => e.data.inbox && e.item.response !== 'OPEN'))
-const ready = computed(() => others.value.filter(e => !dismissed.value.has(e.key) && e.item.response === 'DONE' && e.data.followups?.[e.id] === 'READY'))
+const responses = RESPONSE_LABELS
+const showOthers = ref(false)
+const entries = computed(() => collectFindings(props.goals, summaries.value))
+const partitioned = computed(() => partitionFindings(entries.value, dismissed.value))
+const pending = computed(() => partitioned.value.pending)
+const others = computed(() => partitioned.value.handled)
+const ready = computed(() => partitioned.value.readyFollowups)
+const pendingCount = computed(() => pending.value.length)
 const highlighted = ref('')
-const first = computed(() => pending.value.find(e => e.key === highlighted.value) || pending.value[0])
+const primary = computed(() => selectPrimaryCard(pending.value, highlighted.value))
+const first = computed(() => primary.value.lead)
+const remainingPending = computed(() => primary.value.remainingCount)
 const visible = computed(() => [
-  ...(showAll.value ? pending.value : first.value ? [first.value] : []),
+  ...(isTodos.value ? pending.value : first.value ? [first.value] : []),
   ...(showOthers.value ? others.value : [])
 ])
-const timeline = computed(() => props.activity || !props.sessionId ? [] : entries.value
-  .filter(e => e.data.sessionId === props.sessionId)
-  .flatMap(({ goal, data, id, item, key }) =>
-  (data.deliveries || []).filter(d => d.finding === id).map(d => ({
-    goal, id, sequence: d.sequence, sessionId: data.sessionId, canReply: item.response === 'OPEN',
-    delivery: true, key: [key, goal.version, d.sequence].join(':'), finding: key, at: d.at,
-    title: item.title, video: goal.title, unread: item.unread === d.sequence
-  }))))
-const hasOlder = computed(() => !props.activity && props.goals.some(g => {
+const timeline = computed(() => isActivity.value || !props.sessionId ? [] : buildChatDeliveries(entries.value, props.sessionId))
+const hasOlder = computed(() => !isActivity.value && props.goals.some(g => {
   const result = summaries.value.get(g.id)
   return result?.sessionId === props.sessionId && !!result?.before
 }))
@@ -226,7 +231,7 @@ async function openDelivery(row) {
   await expand(entry.goal,entry.id,entry.key,entry.item,true)
   document.querySelector('.feed .finding[aria-expanded="true"]')?.scrollIntoView({ block: 'center' })
 }
-defineExpose({ timeline, hasOlder, loadEarlier, openDelivery })
+defineExpose({ timeline, hasOlder, pendingCount, loadEarlier, openDelivery })
 watch(() => props.sessionId, () => {
   lookup?.abort()
   opened.value = highlighted.value = ''
@@ -317,6 +322,8 @@ async function load(check = false, change) {
 async function respond(goal,id,response,title) {
   showOthers.value = false
   await load(false,{goal,id,response})
+  applyFindingResponse(summaries.value, { goalId: goal.id, findingId: id, response })
+  emit('finding-updated', { goalId: goal.id, findingId: id, response })
   if (title && summaries.value.get(goal.id)?.inbox?.[id]?.response === response) undo.value = {goal,id,response,title}
 }
 async function checkFinding(goal,id,key,item) {
@@ -337,11 +344,13 @@ async function handle(goal,id) {
     const runId = await handleFinding(goal, id, action.value, requestId.value, note.value, signal)
     if (signal.aborted) return
     if (runId) {
-      await router.push({ name: 'Companion', query: { runId, videoId: goal.video } })
+      await router.push({ name: route.name === 'Companion' ? 'Companion' : 'AgentWorkspace', query: { runId, videoId: goal.video } })
       handling.value = false
       opened.value = ''
       requestId.value = ''
     } else {
+      applyFindingResponse(summaries.value, { goalId: goal.id, findingId: id, response: 'DONE', note: note.value })
+      emit('finding-updated', { goalId: goal.id, findingId: id, response: 'DONE' })
       showOthers.value = true
       await load(false)
     }
@@ -394,7 +403,7 @@ onMounted(() => {
   window.addEventListener('focus',checkAccess)
   timer = setInterval(() => {
     if (document.hidden) return
-    if (props.chatting || opened.value || showOthers.value || showAll.value || working.value) checkAccess()
+    if (props.chatting || opened.value || showOthers.value || working.value) checkAccess()
     else load()
   }, 15 * 60 * 1000)
 })
