@@ -56,6 +56,60 @@ class PublicationScannerTest(unittest.TestCase):
         result = scanner.findings("deleted.yml", b"password: synthetic-private-value", "blob-id")
         self.assertEqual("blob-id", result[0]["blob"])
 
+    def test_six_previously_missed_credential_forms_are_detected(self):
+        samples = [
+            ("config.json", '{"pass' + 'word": "synthetic-json-value"}'),
+            ("client.py", "cfg = {'api_" + "key': 'synthetic-py-value'}"),
+            ("deploy.yml", "  - PASS" + "WORD=synthetic-yaml-value"),
+            ("app.env", "API_" + "KEY=ABCDEF123456_SECRET_XYZ"),
+            ("users.sql", 'pass' + 'word = "$2a$10$syntheticHashValue"'),
+            ("app.js", "const opts = { host: 'localhost', api" + "Key: 'synthetic-js-value' };"),
+        ]
+        for path, content in samples:
+            with self.subTest(path=path):
+                result = scanner.findings(path, content.encode())
+                self.assertEqual("credential-literal", result[0]["rule"], f"{path}: {content}")
+
+    def test_worktree_reports_skipped_large_files(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            big = Path(tmp) / "oversized.txt"
+            big.write_bytes(b"x" * (scanner.MAX_BYTES + 1))
+            with patch.object(scanner, "ROOT", Path(tmp)), patch.object(
+                scanner, "git", side_effect=[b"oversized.txt\x00", b""]
+            ):
+                count, items, skipped = scanner.check_worktree()
+            self.assertEqual(1, count)
+            self.assertEqual([], items)
+            self.assertEqual(["oversized.txt"], skipped)
+
+    def test_parameter_expansion_defaults_and_command_echo_are_detected(self):
+        flagged = [
+            ("deploy.yml", "password: ${DB_PASSWORD:-myRealSecret12345}"),
+            ("app.yml", "password: ${DB_PASS:realSpringDefaultSecret}"),
+            ("app.yml", "password: ${EMPTY:+hardcodedSecretValue}"),
+            ("app.yml", "secret_key: ${JWT_SECRET:abc123def456}"),
+            ("app.env", "API_KEY=$(echo realSecret12345)"),
+            ("app.env", "API_KEY=${DB_PASSWORD:-}trailingSecret"),
+        ]
+        for path, content in flagged:
+            with self.subTest(flagged=content):
+                result = scanner.findings(path, content.encode())
+                self.assertEqual("credential-literal", result[0]["rule"], f"{path}: {content}")
+        allowed = [
+            ("application.yml", "password: ${DB_PASSWORD}"),
+            ("application.yml", "password: ${DB_PASSWORD:}"),
+            ("application.yml", "password: ${DB_PASSWORD:-}"),
+            ("application.yml", "api-key: ${VIDEO_MODEL_API_KEY:${DEEPSEEK_API_KEY:}}"),
+            ("compose.yml", "MYSQL_PASSWORD: ${AGENT_DB_PASSWORD:?Set AGENT_DB_PASSWORD}"),
+            ("mvnw", 'case "${MVNW_PASSWORD:+has-password}" in'),
+            ("deploy.sh", 'export CLICKHOUSE_PASSWORD="$(cat /run/secrets/clickhouse-password)"'),
+            ("ci.yml", 'JWT_SECRET_BASE64="$(openssl rand -base64 32)"'),
+        ]
+        for path, content in allowed:
+            with self.subTest(allowed=content):
+                self.assertEqual([], scanner.findings(path, content.encode()), f"{path}: {content}")
+
 
 if __name__ == "__main__":
     unittest.main()

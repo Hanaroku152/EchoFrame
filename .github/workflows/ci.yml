@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   frontend:
@@ -73,7 +73,7 @@ jobs:
       matrix:
         dockerfile: [Dockerfile, Dockerfile.business]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: docker build --build-arg MAVEN_IMAGE=maven:3.10.0-eclipse-temurin-17 -f deploy/${{ matrix.dockerfile }} .
 
   java:
@@ -136,7 +136,10 @@ jobs:
             "$src"/core/{AgentException,StopReason,LoopProtocol}.java "$src/runtime/loop/AgentLoop.java" examples/MinimalAgent.java
           java -cp "$out" MinimalAgent 2147483647 1
       - name: Generate ephemeral test signing key
-        run: echo "JWT_SECRET_BASE64=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
+        run: |
+          JWT_SECRET_BASE64="$(openssl rand -base64 32)"
+          echo "::add-mask::$JWT_SECRET_BASE64"
+          echo "JWT_SECRET_BASE64=$JWT_SECRET_BASE64" >> "$GITHUB_ENV"
       - name: Match the isolated database collation to production
         env:
           MYSQL_PWD: ci-only-test-password
@@ -173,12 +176,30 @@ jobs:
           path: agent/target/evaluation/engineering-baseline.json
           if-no-files-found: warn
           retention-days: 14
+      - name: Resolve Agent JAR path
+        if: matrix.module == 'agent'
+        shell: bash
+        run: |
+          jars=(agent/target/operations-agent-*.jar)
+          matched=()
+          for jar in "${jars[@]}"; do
+            [ -f "$jar" ] || continue
+            case "$jar" in
+              *-sources.jar|*-javadoc.jar|*-plain.jar|*/original-*) continue ;;
+            esac
+            matched+=("$jar")
+          done
+          if [ "${#matched[@]}" -ne 1 ]; then
+            echo "Expected exactly one operations-agent jar, found ${#matched[@]}: ${matched[*]}" >&2
+            exit 1
+          fi
+          echo "AGENT_JAR=${matched[0]}" >> "$GITHUB_ENV"
       - name: Verify default no-key demo over HTTP and SSE
         if: matrix.module == 'agent'
-        run: python scripts/smoke_demo.py --jar agent/target/operations-agent-0.7.0-SNAPSHOT.jar
+        run: python scripts/smoke_demo.py --jar "$AGENT_JAR"
       - name: Verify explicit rule-only fallback over HTTP and SSE
         if: matrix.module == 'agent'
-        run: python scripts/smoke_demo.py --jar agent/target/operations-agent-0.7.0-SNAPSHOT.jar --rule-only
+        run: python scripts/smoke_demo.py --jar "$AGENT_JAR" --rule-only
       - name: Verify adaptive routing over HTTP and SSE with the local demo model
         if: matrix.module == 'agent'
-        run: python scripts/smoke_demo.py --jar agent/target/operations-agent-0.7.0-SNAPSHOT.jar --adaptive
+        run: python scripts/smoke_demo.py --jar "$AGENT_JAR" --adaptive

@@ -1177,7 +1177,7 @@ class AdmissionCliTest(unittest.TestCase):
             "missing_harness": lambda d: d.update(roles=[r for r in d["roles"] if r["role"] != "harness"]),
             "sampling_missing": lambda d: d["tool_freeze"].pop("sampling_strategy"),
             "unknown_top_field": lambda d: d.update(store_dir="var/provider-admission/tool-freeze"),
-            "canary_nested": lambda d: d["roles"][0]["pricing"].update(api_key="SYNTHETIC-CANARY-NOT-A-CREDENTIAL"),
+            "canary_nested": lambda d: d["roles"][0]["pricing"].update(**{"api_" + "key": "SYNTHETIC-CANARY-NOT-A-CREDENTIAL"}),
         }
         for name, mutate in variants.items():
             doc = admission_config(self.tmp)

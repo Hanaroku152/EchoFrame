@@ -1,9 +1,15 @@
 name: tianmu-site
+x-common-hardening: &common-hardening
+  logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+  security_opt: [no-new-privileges:true]
+  pids_limit: 256
 services:
   business-mysql:
+    <<: *common-hardening
     image: ${BUSINESS_MYSQL_IMAGE:-mysql:8.0}
     restart: unless-stopped
     mem_limit: 448m
+    cap_drop: [NET_RAW]
     command: [--character-set-server=utf8mb4, --collation-server=utf8mb4_bin, --server-id=67, --log-bin=mysql-bin, --binlog-format=ROW, --default-time-zone=+00:00, --innodb-buffer-pool-size=96M, --max-connections=60, --performance-schema=OFF]
     environment:
       MYSQL_ROOT_PASSWORD_FILE: /run/secrets/site-mysql-root-password
@@ -11,10 +17,12 @@ services:
     volumes: [business-mysql-data:/var/lib/mysql]
     networks: [shared]
   minio:
+    <<: *common-hardening
     image: ${MINIO_IMAGE:-tianmu-minio:2025-10-15}
     command: server /data --console-address :9001
     restart: unless-stopped
     mem_limit: 256m
+    cap_drop: [NET_RAW]
     environment:
       MINIO_ROOT_USER_FILE: /run/secrets/minio-access-key
       MINIO_ROOT_PASSWORD_FILE: /run/secrets/minio-secret-key
@@ -22,9 +30,11 @@ services:
     volumes: [minio-data:/data]
     networks: [shared]
   elasticsearch:
+    <<: *common-hardening
     image: tianmu-elasticsearch:8.18.1-ik
     restart: unless-stopped
     mem_limit: 640m
+    cap_drop: [NET_RAW]
     environment:
       discovery.type: single-node
       xpack.security.enabled: 'false'
@@ -34,25 +44,31 @@ services:
     volumes: [es-data:/usr/share/elasticsearch/data]
     networks: [shared]
   rocketmq-namesrv:
+    <<: *common-hardening
     image: ${ROCKETMQ_IMAGE:-apache/rocketmq:5.3.2}
     command: sh mqnamesrv
     restart: unless-stopped
     mem_limit: 192m
+    cap_drop: [NET_RAW]
     environment:
       JAVA_OPT_EXT: -Xms64m -Xmx96m -Xmn32m -XX:MaxDirectMemorySize=32m -XX:ActiveProcessorCount=2
     networks: [shared]
   rocketmq-init:
+    <<: *common-hardening
     image: ${ROCKETMQ_IMAGE:-apache/rocketmq:5.3.2}
     user: '0:0'
+    cap_drop: [NET_RAW]
     entrypoint: ['/bin/sh', '-ec']
     command: ['mkdir -p /store/config; chown -R rocketmq:rocketmq /store']
     volumes: [mq-data:/store]
     networks: [shared]
   rocketmq-broker:
+    <<: *common-hardening
     image: ${ROCKETMQ_IMAGE:-apache/rocketmq:5.3.2}
     command: sh mqbroker -n rocketmq-namesrv:9876 -c /home/rocketmq/broker.conf
     restart: unless-stopped
     mem_limit: 320m
+    cap_drop: [NET_RAW]
     environment:
       JAVA_OPT_EXT: -Xms96m -Xmx160m -Xmn48m -XX:MaxDirectMemorySize=48m -XX:ActiveProcessorCount=2
     volumes: [./broker.conf:/home/rocketmq/broker.conf:ro, mq-data:/home/rocketmq/store]
@@ -61,16 +77,20 @@ services:
       rocketmq-init: {condition: service_completed_successfully}
     networks: [shared]
   canal:
+    <<: *common-hardening
     image: ${CANAL_IMAGE:-canal/canal-server:v1.1.7}
     restart: unless-stopped
     mem_limit: 384m
+    cap_drop: [NET_RAW]
     env_file: ['${SITE_CONFIG_DIR:?Set the private site configuration directory}/canal.env']
     networks: [shared]
   business:
+    <<: *common-hardening
     image: tianmu-business:${SITE_RELEASE:?Set the release id}
     restart: unless-stopped
     init: true
     mem_limit: 640m
+    cap_drop: [ALL]
     env_file: ['${SITE_CONFIG_DIR}/business.env']
     secrets:
       - {source: business-db-password, target: TIANMU_DB_PASSWORD}
@@ -82,10 +102,12 @@ services:
     depends_on: [business-mysql, elasticsearch, minio, canal, rocketmq-broker]
     networks: [shared]
   agent:
+    <<: *common-hardening
     image: tianmu-agent:${SITE_AGENT_RELEASE:-${SITE_RELEASE}}
     restart: unless-stopped
     init: true
     mem_limit: 640m
+    cap_drop: [ALL]
     # The authenticated bridge is strictly loopback-only HTTP or HTTPS.
     network_mode: service:business
     env_file: ['${SITE_CONFIG_DIR}/agent.env']
@@ -104,9 +126,12 @@ services:
     volumes: [agent-traces:/data/trace]
     depends_on: [business]
   frontend:
+    <<: *common-hardening
     image: ${NGINX_IMAGE:-nginx:1.28-alpine}
     restart: unless-stopped
     mem_limit: 64m
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE, CHOWN, SETGID, SETUID]
     ports: ['80:80', '443:443']
     volumes:
       - ../../front/dist:/usr/share/nginx/html:ro

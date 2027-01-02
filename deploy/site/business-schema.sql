@@ -180,7 +180,7 @@ CREATE TABLE IF NOT EXISTS upload_session (
     KEY ix_upload_cleanup(expires_at, cleaned_at),
     CONSTRAINT ck_upload_status CHECK (status IN ('UPLOADING','MERGING','COMPLETE')),
     CONSTRAINT ck_upload_size CHECK (size_bytes BETWEEN 1 AND 3221225472)
-);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE IF NOT EXISTS user_video_history (
   user_id BIGINT NOT NULL,

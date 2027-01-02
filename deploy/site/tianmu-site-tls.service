@@ -5,4 +5,7 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh /opt/tianmu-site/current/deploy/site/renew-tls.sh /opt/tianmu-site/config
+TimeoutStartSec=5min
+# Set SITE_TLS_CERT_NAME to the certificate directory name under letsencrypt/live/ (domain or IP).
+# Environment=SITE_TLS_CERT_NAME=203.0.113.10
+ExecStart=/usr/bin/flock -n /run/tianmu-site-tls.lock /bin/sh /opt/tianmu-site/current/deploy/site/renew-tls.sh /opt/tianmu-site/config

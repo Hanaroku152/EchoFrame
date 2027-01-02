@@ -31,11 +31,11 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
-def run(command, capture=False):
+def run(command, capture=False, timeout=None):
     environment = {key: value for key, value in os.environ.items() if key not in ALLOWED}
     if capture:
-        return subprocess.check_output(command, cwd=str(ROOT), env=environment).decode('utf-8').strip()
-    subprocess.check_call(command, cwd=str(ROOT), env=environment)
+        return subprocess.check_output(command, cwd=str(ROOT), env=environment, timeout=timeout).decode('utf-8').strip()
+    subprocess.check_call(command, cwd=str(ROOT), env=environment, timeout=timeout)
 
 
 def read_env(path):
@@ -45,7 +45,7 @@ def read_env(path):
             continue
         key, separator, value = line.partition('=')
         require(separator and key in ALLOWED, 'Unsupported runtime setting; put credentials in secret files')
-        require('\x00' not in value and '\r' not in value, 'Invalid runtime value')
+        require(not any(c in value for c in '$\r\x00'), 'Invalid runtime value')
         result[key] = value
     require(re.fullmatch(r'[a-z0-9][a-z0-9_-]{1,40}', result.get('TIANMU_STACK_NAME', '')), 'Invalid stack name')
     require(result.get('AGENT_HTTP_PORT', '').isdigit() and 1024 <= int(result['AGENT_HTTP_PORT']) <= 65535, 'Invalid loopback port')
@@ -125,7 +125,8 @@ def enable_kafka(env_path):
             file.write(secrets.token_hex(32))
         os.chown(str(secret), 10001, 10001)
     values['TRACE_MODE'] = 'kafka'
-    values.setdefault('KAFKA_CLUSTER_ID', base64.urlsafe_b64encode(secrets.token_bytes(16)).decode().rstrip('='))
+    if not values.get('KAFKA_CLUSTER_ID'):
+        values['KAFKA_CLUSTER_ID'] = base64.urlsafe_b64encode(secrets.token_bytes(16)).decode().rstrip('=')
     values.setdefault('KAFKA_IMAGE', 'apache/kafka:3.9.1')
     values.setdefault('CLICKHOUSE_IMAGE', 'clickhouse/clickhouse-server:25.8')
     values.setdefault('KAFKA_TRACE_TOPIC', 'Tianmu.agent.trace.v1')
@@ -172,7 +173,7 @@ def build(env_path, business):
     values = read_env(env_path)
     preflight(values, business)
     digest = source_hash()
-    release_id = datetime.datetime.utcnow().strftime('%Y%m%dT%H%M%SZ') + '-' + digest[:12]
+    release_id = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + digest[:12]
     folder = Path(env_path).resolve().parent / 'releases' / release_id
     folder.mkdir(parents=True, mode=0o700)
     defaults = {'MAVEN_IMAGE': 'maven:3.10.0-eclipse-temurin-17', 'JAVA_IMAGE': 'eclipse-temurin:17-jre-jammy',
@@ -223,7 +224,19 @@ def activate(release):
     run(command + ['up', '-d', '--wait', '--wait-timeout', '180'])
     verify(values)
     current = Path(release).resolve().parents[2] / 'current-release'
-    current.write_text(str(Path(release).resolve()) + '\n')
+    temporary = current.with_name('current-release-' + secrets.token_hex(8) + '.tmp')
+    try:
+        with os.fdopen(os.open(str(temporary), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as file:
+            file.write(str(Path(release).resolve()) + '\n')
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(str(temporary), str(current))
+    except BaseException:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def request(base, method, path, body=None, authenticated=True):
@@ -232,7 +245,8 @@ def request(base, method, path, body=None, authenticated=True):
     if authenticated:
         headers['Authorization'] = 'Bearer demo-alice'
     req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=10) as response:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=10) as response:
         raw = response.read()
         return raw.decode('utf-8') if 'text/event-stream' in response.headers.get('Content-Type', '') else json.loads(raw)
 
@@ -283,7 +297,7 @@ def verify_kafka_clickhouse(values, trace_id):
     end = time.monotonic() + 40
     while time.monotonic() < end:
         records = subprocess.run(['docker', 'exec', container, 'sh', '-c',
-                                  'clickhouse-client --user trace_admin --password "$(cat /run/secrets/clickhouse-password)" --query "$1"', 'sh', query],
+                                  'export CLICKHOUSE_PASSWORD="$(cat /run/secrets/clickhouse-password)"; exec clickhouse-client --user trace_admin --query "$1"', 'sh', query],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
         if records.returncode == 0:
             rows = []
@@ -312,7 +326,7 @@ def show_trace(values, trace_id):
              "kafka_partition, kafka_offset FROM tianmu_trace.trace_spans_current WHERE trace_id='" + trace_id + "' "
              "OR JSONExtractString(attributes_json,'run.trace_id')='" + trace_id + "' ORDER BY start_time FORMAT PrettyCompact")
     run(['docker', 'exec', container, 'sh', '-c',
-         'clickhouse-client --user trace_admin --password "$(cat /run/secrets/clickhouse-password)" --query "$1"', 'sh', query])
+         'export CLICKHOUSE_PASSWORD="$(cat /run/secrets/clickhouse-password)"; exec clickhouse-client --user trace_admin --query "$1"', 'sh', query], timeout=30)
 
 
 def main():

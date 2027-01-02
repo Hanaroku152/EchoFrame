@@ -18,18 +18,94 @@ TOKEN = re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")
 JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{20,}\b")
 PRIVATE = re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----")
 ASSIGNMENT = re.compile(
-    r"(?i)^\s*(?:(?:public|private|protected|static|final|volatile|export)\s+)*(?:(?:String|var)\s+)?"
+    r"(?i)(?:^|[\s,{(;#-])[\"']?(?:(?:public|private|protected|static|final|volatile|export)\s+)*(?:(?:String|var)\s+)?"
     r"(?:[\w.-]*(?:password|passwd|secret[_-]?key|token[_-]?secret[_-]?key|"
     r"api[_-]?key|access[_-]?key|smtp[_-]?password|jwt[_-]?secret[_-]?base64))"
-    r"\s*[:=](?!=)\s*([\"']?)([^\"'\r\n;,}\s]+)"
+    r"[\"']?\s*[:=](?!=)\s*([\"']?)([^\"'\r\n;,}\s]+)"
 )
 ALLOWED = {"ci-only-test-password", "simulation-only", "test-only", "unused", "invalid",
-           "password", "true", "false", "null", "none", "str", "string", "required"}
+           "password", "true", "false", "null", "none", "str", "string", "required",
+           "redacted", "[redacted]"}
 MAX_BYTES = 2 * 1024 * 1024
 
 
 def git(*args):
     return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True).stdout
+
+
+SAFE_CMD_SUBST = re.compile(
+    r'\$\((?:cat\s+(?:/run/secrets/[A-Za-z0-9._-]+|"\$[A-Za-z_][A-Za-z0-9_]*"|\$[A-Za-z_][A-Za-z0-9_]*)'
+    r'|openssl\s+rand\s+-(?:base64|hex)\s+[0-9]+)\)'
+)
+SHELL_CASE_TEST = re.compile(r'^\s*case\s+"\$\{[A-Za-z_][A-Za-z0-9_]*:\+[A-Za-z0-9_-]+\}"\s+in\b')
+
+
+def _extract_balanced(text, start, open_ch, close_ch):
+    depth = 0
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[start:idx + 1]
+    return None
+
+
+def _is_safe_param_expansion(text):
+    if not text.startswith("${") or not text.endswith("}"):
+        return False
+    inner = text[2:-1]
+    match = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_.-]*)(?:(:\?)(.*)|(:-|-|:)(.*))?", inner)
+    if not match:
+        return False
+    if match.group(2) == ":?":
+        return True
+    if match.group(4) is None:
+        return True
+    fallback = match.group(5)
+    return fallback == "" or _is_safe_param_expansion(fallback)
+
+
+def _is_exempt_substitution(tail, quote):
+    if tail.startswith("${"):
+        expr = _extract_balanced(tail, 0, "{", "}")
+        if not expr or not _is_safe_param_expansion(expr):
+            return False
+        after = tail[len(expr):]
+        if quote:
+            return after.startswith(quote)
+        return after == "" or bool(re.match(r"[\s,;)]", after))
+    if tail.startswith("$("):
+        match = SAFE_CMD_SUBST.match(tail)
+        if not match:
+            return False
+        after = tail[match.end():]
+        if quote:
+            return after.startswith(quote)
+        return after == "" or bool(re.match(r"[\s,;)]", after))
+    return False
+
+
+def _is_exempt_value(quote, raw_value, tail=""):
+    value = raw_value.lower()
+    if len(value) < 4 or value in ALLOWED:
+        return True
+    if not raw_value.startswith("[") and raw_value.rstrip("]").lower() == "redacted":
+        return True
+    if tail.startswith(("${", "$(")):
+        return _is_exempt_substitution(tail, quote)
+    if not quote and raw_value.startswith("$"):
+        return True
+    if value.startswith(("<", "os.", "system.", "env.", "getenv", "process.",
+                        "config.", "settings.", "arguments.", "request.", "this.", "self.", "re.", "(?:")):
+        return True
+    if re.fullmatch(r"[A-Z_][A-Z_.]*", raw_value):
+        return True
+    if quote == "" and re.fullmatch(r"[A-Z][A-Z0-9_]*\.[A-Z0-9_.]+", raw_value):
+        return True
+    return False
 
 
 def findings(path, raw, oid=None):
@@ -45,15 +121,15 @@ def findings(path, raw, oid=None):
         for name, pattern in [("model-key", TOKEN), ("signed-jwt", JWT), ("private-key", PRIVATE)]:
             if pattern.search(line):
                 rules.add(name)
-        if not line.lstrip().startswith(("#", "//", "*")):
+        stripped = line.lstrip()
+        if not (stripped.startswith(("#", "//")) or (stripped.startswith("*") and not stripped.startswith("*)"))):
+            case_match = SHELL_CASE_TEST.match(line)
             for match in ASSIGNMENT.finditer(line):
                 if path.endswith((".java", ".py")) and not match[1]:
                     continue  # Variable/method expressions are not credential literals.
-                value = match[2].lower()
-                if (len(value) >= 4 and value not in ALLOWED and
-                        not value.startswith(("$", "<", "os.", "system.", "env.", "getenv", "process.",
-                                              "config.", "settings.", "arguments.", "request.", "this.", "self.", "re.", "(?:")) and
-                        not re.fullmatch(r"[A-Z_][A-Z_0-9.]*", match[2])):
+                if case_match and match.start() < case_match.end():
+                    continue
+                if not _is_exempt_value(match[1], match[2], line[match.start(2):]):
                     rules.add("credential-literal")
         for rule in sorted(rules):
             item = {"path": path, "line": number, "rule": rule}
@@ -82,13 +158,17 @@ def check_staged():
 def check_worktree():
     paths = set(git("ls-files", "-z").decode().split("\0"))
     paths.update(git("ls-files", "--others", "--exclude-standard", "-z").decode().split("\0"))
-    result, count = [], 0
+    result, skipped, count = [], [], 0
     for path in sorted(paths - {""}):
         file = ROOT / path
         if file.is_file() and not file.is_symlink():
+            raw = file.read_bytes()
             count += 1
-            result.extend(findings(path, file.read_bytes()))
-    return count, result
+            if len(raw) > MAX_BYTES:
+                skipped.append(path)
+                continue
+            result.extend(findings(path, raw))
+    return count, result, skipped
 
 
 def check_history():
@@ -97,8 +177,14 @@ def check_history():
     request = "".join(oid + "\n" for oid in locations).encode()
     headers = subprocess.run(["git", "cat-file", "--batch-check"], cwd=ROOT,
                              input=request, capture_output=True, check=True).stdout.decode().splitlines()
-    blobs = [line.split()[0] for line in headers
-             if len(line.split()) == 3 and line.split()[1] == "blob" and int(line.split()[2]) <= MAX_BYTES]
+    blobs, skipped = [], []
+    for line in headers:
+        parts = line.split()
+        if len(parts) == 3 and parts[1] == "blob":
+            if int(parts[2]) <= MAX_BYTES:
+                blobs.append(parts[0])
+            else:
+                skipped.append(locations[parts[0]])
     raw = subprocess.run(["git", "cat-file", "--batch"], cwd=ROOT,
                          input="".join(oid + "\n" for oid in blobs).encode(),
                          capture_output=True, check=True).stdout
@@ -109,7 +195,7 @@ def check_history():
         content = raw[end + 1:end + 1 + size]
         offset = end + 1 + size + 1
         result.extend(findings(locations[oid], content, oid))
-    return len(blobs), result
+    return len(blobs), result, sorted(set(skipped))
 
 
 def main():
@@ -124,10 +210,15 @@ def main():
         label, check = "reachable-git-history", check_history
     elif args.staged:
         label, check = "staged", check_staged
-    count, items = check()
+    outcome = check()
+    if len(outcome) == 3:
+        count, items, skipped = outcome
+    else:
+        count, items = outcome
+        skipped = []
     report = {"scope": label,
               "status": "REVIEW_REQUIRED" if items else "PASS", "filesOrBlobs": count,
-              "findings": items, "matchedValuesIncluded": False}
+              "skippedLargeFiles": skipped, "findings": items, "matchedValuesIncluded": False}
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

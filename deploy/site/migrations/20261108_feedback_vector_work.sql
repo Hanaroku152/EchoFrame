@@ -9,4 +9,4 @@ CREATE TABLE IF NOT EXISTS feedback_vector_work (
  attempts INT NOT NULL DEFAULT 0,
  last_error VARCHAR(64) NULL,
  INDEX idx_vector_work_due(next_at,lease_until)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

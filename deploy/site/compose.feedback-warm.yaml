@@ -2,14 +2,14 @@
 services:
   business:
     environment:
-      FEEDBACK_VECTORWORK_ENABLED: "true"
-      FEEDBACK_VECTORWORK_TOKENFILE: /run/secrets/feedback-warm-token
+      FEEDBACK_VECTOR_WORK_ENABLED: "true"
+      FEEDBACK_VECTOR_WORK_TOKEN_FILE: /run/secrets/feedback-warm-token
     secrets: [feedback-warm-token]
   agent:
     environment:
       AGENT_FEEDBACK_WARM_ENABLED: "true"
-      AGENT_FEEDBACK_WARM_BUSINESSURL: http://127.0.0.1:8101/api
-      AGENT_FEEDBACK_WARM_TOKENFILE: /run/secrets/feedback-warm-token
+      AGENT_FEEDBACK_WARM_BUSINESS_URL: http://127.0.0.1:8101/api
+      AGENT_FEEDBACK_WARM_TOKEN_FILE: /run/secrets/feedback-warm-token
     secrets: [feedback-warm-token]
 secrets:
   feedback-warm-token:

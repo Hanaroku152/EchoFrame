@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+# TIANMU_CANAL_PASSWORD is reserved for optional future secret mount (M-SD-04).
 for name in TIANMU_DB_PASSWORD TIANMU_REDIS_PASSWORD TIANMU_MINIO_ACCESS_KEY TIANMU_MINIO_SECRET_KEY TIANMU_CANAL_PASSWORD JWT_SECRET_BASE64; do
     file="/run/secrets/$name"
     if [ -s "$file" ]; then export "$name=$(cat "$file")"; fi

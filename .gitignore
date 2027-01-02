@@ -36,6 +36,12 @@ build/
 .env
 .env.*
 !.env.example
+!.env.pages
+business.env
+agent.env
+canal.env
+acceptance.json
+secrets/
 application-local.yml
 application-local.yaml
 application-secrets.yml
@@ -43,8 +49,14 @@ application-secrets.yml
 *.jks
 *.keystore
 *.p12
+*.pfx
 *.key
 *.pem
+*.db
+*.sqlite*
+*.dump
+id_rsa*
+id_ed25519*
 __pycache__/
 *.py[cod]
 /var/

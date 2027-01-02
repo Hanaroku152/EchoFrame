@@ -77,7 +77,7 @@ services:
       - ./clickhouse-trace.sql:/opt/tianmu/trace-schema.sql:ro
     depends_on: {kafka-init: {condition: service_completed_successfully}}
     healthcheck:
-      test: ["CMD-SHELL", "clickhouse-client --user trace_admin --password \"$$(cat /run/secrets/clickhouse-password)\" --query \"SELECT 1 FROM system.tables WHERE database='tianmu_trace' AND name='trace_spans_current'\" | grep -qx 1"]
+      test: ["CMD-SHELL", "set -e; export CLICKHOUSE_PASSWORD=\"$$(cat /run/secrets/clickhouse-password)\"; clickhouse-client --user trace_admin --query \"SELECT 1 FROM system.tables WHERE database='tianmu_trace' AND name='trace_spans_current'\" | grep -qx 1"]
       interval: 15s
       timeout: 5s
       retries: 5

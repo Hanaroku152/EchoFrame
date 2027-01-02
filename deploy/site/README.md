@@ -116,8 +116,8 @@ docker run --rm --network host \
   -v /opt/tianmu-site/config/acme-webroot:/var/www/acme \
   certbot/certbot:v5.4.0 certonly --non-interactive --agree-tos \
   --register-unsafely-without-email --preferred-profile shortlived \
-  --webroot --webroot-path /var/www/acme --ip-address 120.53.45.251
-sh deploy/site/renew-tls.sh /opt/tianmu-site/config
+  --webroot --webroot-path /var/www/acme --ip-address 203.0.113.10
+sh deploy/site/renew-tls.sh /opt/tianmu-site/config 203.0.113.10
 ```
 
 验证发布后，将 `/opt/tianmu-site/current` 指向该发布目录，安装 `tianmu-site-tls.service` 和 `tianmu-site-tls.timer`，启用 timer。它每天检查两次续期，更新证书并重载 Nginx。证书文件通过目录挂载，续期替换文件会被 Nginx 看到。
@@ -191,7 +191,7 @@ Loop 默认 `HARNESS_MODEL=deepseek-flash`（官方当前对应 V4.1 Flash）；
 
 ## 视频内容处理授权
 
-目标实现默认关闭，尚未部署。启用前执行一次`migrations/20261115_content_processing_authority.sql`，核对三个epoch触发器及最终安装标记，保留删除视频的epoch墓碑。业务服务同时需要`agent.bridge.enabled=true`、`agent.content-processing.enabled=true`和挂载的`agent.content-processing.token-file`；密钥须为密码学安全随机生成的32至256字节可打印ASCII内容，不能用示例文本或用户token。
+目标实现默认关闭，尚未部署。启用前执行一次`migrations/20261115_content_processing_authority.sql`，核对三个epoch触发器及最终安装标记，保留删除视频的epoch墓碑（若开启 binlog，创建触发器需要 `SUPER` 或 `log_bin_trust_function_creators=1`）。业务服务同时需要`agent.bridge.enabled=true`、`agent.content-processing.enabled=true`和挂载的`agent.content-processing.token-file`；密钥须为密码学安全随机生成的32至256字节可打印ASCII内容，不能用示例文本或用户token。
 
 接口仅用于受保护的内部服务网络，不加入公网代理。grant默认900秒、范围30至3600秒；权威查询默认5秒、范围1至10秒；均启动读取。轮换密钥时先暂停并排空worker，再协调两端重启，避免无效请求消耗任务重试预算。生产worker、模型质量门槛和媒体读取仍需独立验收，不能仅打开业务开关即宣布上线。
 
@@ -212,6 +212,14 @@ Agent需完成V30迁移，再显式启用`agent.video.transcript-query.enabled`�
 目前只能在受控环境启用：客户端播放器媒体版本尚未绑定、正常多轮依赖尚未实现，生产ASR和数学课效果亦未验收；没有部署到线上。自然续问暂要求重新指定位置，视频页实验上下文会隔离无依赖证明的旧历史及记忆。正文会在最终校验通过后再展示，不提前输出模型文字。
 
 开启新证据writer前，所有reader必须先支持audio-transcript-v1；关闭开关不等于能回滚至不认识该持久格式的旧二进制。新增逻辑及明确未完成范围见技术设计第十九节，不能沿用上一节只读接口的验收结论作为上线依据。
+
+### 反馈向量预热叠加配置
+
+启用 `deploy/site/compose.feedback-warm.yaml` 前，先在业务库执行 [20261108_feedback_vector_work.sql](migrations/20261108_feedback_vector_work.sql)，并准备 2560 维 Milvus 集合；同时使用密码学安全随机值生成 `config/secrets/feedback-warm-token`（至少 32 字节、权限 `0400`、所有者 `10001:10001`）。overlay 使用标准下划线键名 `FEEDBACK_VECTOR_WORK_ENABLED`、`FEEDBACK_VECTOR_WORK_TOKEN_FILE`、`AGENT_FEEDBACK_WARM_BUSINESS_URL` 与 `AGENT_FEEDBACK_WARM_TOKEN_FILE`。
+
+### 既有库迁移顺序与权限说明
+
+对既有业务库执行迁移前先备份并停止相关写入，统一使用支持 `DELIMITER` 的 `mysql --default-character-set=utf8mb4` 客户端执行：`20261031_daily_online_coin.sql` → `20261104_upload_sessions.sql` → `20261108_feedback_reactions.sql` → `20261108_feedback_vector_work.sql` → `20261112_creator_moderation.sql` → `20261112_interaction_uniqueness.sql` → `20261112_password_hash.sql` → `20261112_watch_history.sql` → `20261113_bullet_revision.sql` → `20261114_bullet_windows.sql` → `20261115_content_processing_authority.sql` → `20261117_notes_grant_owners.sql` → `20261203_comment_watch.sql` → `20261218_comment_watch_p1.sql` → `20261226_business_writes.sql` → `20261226_comment_threads.sql` → `20261226_feedback_paging_cleanup.sql` → `20270101_comment_watch_delivery.sql` → `20270102_companion_goal.sql` → `20270102_companion_split.sql`。其中 `20261115_content_processing_authority.sql` 创建触发器，在开启 binlog 的实例上需要 `SUPER` 权限或提前启用 `log_bin_trust_function_creators=1`。
 
 ## 弹幕并发配置
 

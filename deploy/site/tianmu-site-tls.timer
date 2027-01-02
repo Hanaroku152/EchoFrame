@@ -3,6 +3,7 @@ Description=Check Tianmu site certificate twice daily
 
 [Timer]
 OnCalendar=*-*-* 00,12:10:00
+RandomizedDelaySec=15m
 OnBootSec=5min
 Persistent=true
 
