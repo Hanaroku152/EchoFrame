@@ -1,39 +1,18 @@
 # EchoFrame 产品定位与路线图
 
-**EchoFrame 是一个有 AI 搭档的视频平台。Echo 帮观众理解正在看的内容，也帮创作者持续跟进作品反馈。**
+**EchoFrame 是一个有 AI 搭档的视频平台。Echo-Dots 帮观众理解正在看的内容，也帮创作者持续跟进作品反馈。**
 
 [体验示例视频](https://hanaroku152.github.io/EchoFrame/#/video/1001) · [v0.8.0 任务清单](https://github.com/Hanaroku152/EchoFrame/issues/48) · [发布与恢复记录](release-0.8.0.md) · [历史工程记录](ROADMAP-history.md)
 
-## Echo
+## Echo-Dots
 
-2027-01-02 更新 · [主线 #108](https://github.com/Hanaroku152/EchoFrame/issues/108) · [领域模型](companion-domain.md) · [当前授权与开关](companion-grant.md)
+[产品与架构设计](echo-experience.md) · [Alpha 运行说明](companion-grant.md) · [主线 #108](https://github.com/Hanaroku152/EchoFrame/issues/108)
 
-Alpha 已接入首页入口，需部署时启用 Echo Dots。下文描述完整目标体验，尚未完成全链路验收。
-
-### 独立页与浮窗
-
-当前 Alpha 从首页「个人助手」进入主对话，创作中心入口为 `/platform/companion`。下面是[下一版交互与架构决策](echo-experience.md)。
-
-| 入口 | 打开方式 | 主要用途 |
-| --- | --- | --- |
-| 首页 | 在推荐流上打开浮窗 | 快速提问、继续对话，关闭后保留浏览位置 |
-| 视频播放页 | 在播放器旁打开浮窗 | 围绕当前视频和播放位置提问，随时回看 |
-| Echo 独立页 | 从浮窗展开、直接访问或从创作中心进入 | 完整对话、跨视频待办、处理发现、管理关注和回访 |
-
-桌面优先。独立页有「对话」和「待办」两个视图，关注管理和检查历史放在次级入口。浮窗与独立页共享会话、草稿和处理状态。用户不用选择 Agent 模式。
-
-### 一次完整跟进
-
-1. 创作者说“帮我看看这期 Java 教程，新手容易卡在哪”。一次性提问直接回答。明确交办持续关注时直接创建任务，回执可停止。对象不明先澄清。
-2. 后台只读检查。没有值得打扰的新情况时保持安静。发现反复出现的问题时，主对话推送一张卡片，显示有效人数、视频、原话和有依据的时间位置，提供“看原话”和“处理”。待办跨会话统计，聊天记录按会话展示。加载失败要能重试，不能显示为零。
-3. 用户直接回复或点处理，沿用现有 Agent Loop 查证、记录修改或起草。对外发送须再次确认。保留发现与行动的关联，发布成功只说明执行完成。
-4. 确定有权访问的下一期后，按相同窗口回访。样本不足就说明还无法比较，不把变化直接归因于某次修改。
-
-首版一项目标关注一个视频，跨期比较分别核验资源权限。长期目标、任务范围、发现和行动是业务对象，界面只在需要用户做决定时展示相应信息。
+下一版在首页和播放页用浮窗承接即时提问，在独立页集中处理对话和跨视频待办。沿用现有 Harness，完成原助手能力回归后再撤下重复界面。
 
 ### 当前工作顺序
 
-1. [原助手迁入统一 Echo #224](https://github.com/Hanaroku152/EchoFrame/issues/224) 与 [长期跟进 #182](https://github.com/Hanaroku152/EchoFrame/issues/182) 共同确定原生权限和复用边界。
+1. [原助手迁入统一 Echo-Dots #224](https://github.com/Hanaroku152/EchoFrame/issues/224) 与 [长期跟进 #182](https://github.com/Hanaroku152/EchoFrame/issues/182) 共同确定原生权限和复用边界。
 2. [处理与回访 #184](https://github.com/Hanaroku152/EchoFrame/issues/184)
 3. [重跑 24 题并给出发布结论 #186](https://github.com/Hanaroku152/EchoFrame/issues/186)
 
