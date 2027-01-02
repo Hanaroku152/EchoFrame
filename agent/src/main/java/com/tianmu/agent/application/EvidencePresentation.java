@@ -25,13 +25,23 @@ public final class EvidencePresentation {
         for (Evidence value : evidence) {
             if(value.lookup()!=null)notes.add(new AnswerNote(value.lookup().operation().equals("read_report")?"历史报告参考":"作者视频候选",
                     value.lookup().operation().equals("read_report")?"仅代表原报告的数据时点与范围，不代表当前状态；历史观点与建议仍需结合新情况判断。":"仅查询作者视频元数据，未读取视频内容，也不表示已选定分析对象。",value.lookup().readAt(),"Asia/Shanghai"));
-            if(value.feedback()!=null)notes.add(new AnswerNote("视频"+value.feedback().request().query().videoId()+" · 反馈分析",
-                    "基于固定快照完整处理所选来源；统计由代码核对，主题与建议由模型生成。作者发言单列，父评论语境不重复计数。视频采样不证明未覆盖的声音、动作或因果。",value.feedback().dataAsOf(),"Asia/Shanghai"));
+            if(value.feedback()!=null){
+                String demoPrefix="demo-scripted-feedback".equals(value.feedback().model())?"演示数据，仅供功能参考。":"";
+                notes.add(new AnswerNote("视频"+value.feedback().request().query().videoId()+" · 反馈分析",
+                        demoPrefix+"基于固定快照完整处理所选来源；统计由代码核对，主题与建议由模型生成。作者发言单列，父评论语境不重复计数。视频采样不证明未覆盖的声音、动作或因果。",value.feedback().dataAsOf(),"Asia/Shanghai"));
+            }
+            var analysis = value.analysis();
+            if (analysis != null && analysis.demo())
+                notes.add(new AnswerNote("视频" + analysis.query().videoId() + " · 弹幕分析",
+                        "演示数据（来源：" + analysis.source() + "），仅供功能参考，不代表真实业务统计。", analysis.dataAsOf(), "Asia/Shanghai"));
             var comments = value.comments();
             if (comments != null) notes.add(new AnswerNote("视频" + comments.query().videoId() + " · 评论",
                     "统计所选时间内当前保留的评论和回复；作者发言单独计数。区间外的父评论仅供理解上下文，不计入区间互动。", comments.dataAsOf(), "Asia/Shanghai"));
             var data = value.data();
-            if (data != null && "mysql:bullet:retained-persisted-v1".equals(data.source()))
+            if (data != null && data.demo())
+                notes.add(new AnswerNote("视频" + data.videoId() + " · " + data.date(),
+                        "演示数据（来源：" + data.source() + "），仅供功能参考，不代表真实业务统计。", data.dataAsOf(), data.timezone()));
+            else if (data != null && "mysql:bullet:retained-persisted-v1".equals(data.source()))
                 notes.add(new AnswerNote("视频" + data.videoId() + " · " + data.date(),
                         "按创建日期统计当前保留的已入库弹幕；不含已删除记录，也不代表全部已发送弹幕。", data.dataAsOf(), data.timezone()));
             if(value.transcript()!=null) {

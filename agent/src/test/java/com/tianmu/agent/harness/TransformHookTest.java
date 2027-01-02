@@ -179,7 +179,18 @@ class TransformHookTest {
             fixture.execute(run, context -> context.observations().isEmpty() ? query() : Decision.answer("  summary  ",
                     List.of(context.observations().get(0).evidenceId())));
             assertEquals(Status.SUCCEEDED, run.snapshot().status());
-            assertEquals("summary", run.snapshot().answer().text());
+            String evidenceId = run.execution().evidence().snapshot().keySet().iterator().next();
+            assertEquals(List.of(evidenceId), run.snapshot().answer().evidenceIds());
+            assertTrue(run.snapshot().answer().text().startsWith("summary\n\n"));
+            assertTrue(run.snapshot().answer().text().contains("演示数据"));
+        }
+        try (var fixture = new HarnessLifecycleTest.Fixture(List.of(new AnswerFormattingHook()))) {
+            RunState run = fixture.run();
+            run.execution().activateSkill("video-metrics");
+            fixture.execute(run, context -> context.observations().isEmpty() ? query() : Decision.answer("  【模拟数据】summary  ",
+                    List.of(context.observations().get(0).evidenceId())));
+            assertEquals(Status.SUCCEEDED, run.snapshot().status());
+            assertEquals("【模拟数据】summary", run.snapshot().answer().text());
         }
         var tamper = hook("fake-evidence", TransformPoint.ANSWER, 0,
                 (input, context) -> new Answer(input.text(), List.of("foreign")));

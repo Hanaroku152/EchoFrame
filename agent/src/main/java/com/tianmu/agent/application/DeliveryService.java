@@ -115,6 +115,13 @@ public class DeliveryService implements com.tianmu.agent.runtime.spi.ResponseDel
             if (VideoAnswerBoundary.isVideo(run)) VideoAnswerBoundary.verifyVisibleText(answer.text());
             // Notes are derived from validated, owned evidence rather than model-generated metadata.
             List<Evidence> evidence = answer.evidenceIds().stream().distinct().map(id -> run.execution().evidence().get(id)).toList();
+            String disclosed = DemoEvidenceDisclosure.ensure(
+                    answer.text(), evidence, run.execution().evidence().snapshot(), run.businessDate);
+            if (!disclosed.equals(answer.text())) {
+                answer = new Answer(disclosed, answer.evidenceIds(), answer.dataNotes(), userOnly);
+                validateAnswer(answer, run);
+                if (VideoAnswerBoundary.isVideo(run)) VideoAnswerBoundary.verifyVisibleText(answer.text());
+            }
             if (run.task() != null && emptyMaterials.isEmpty()) {
                 AnalysisExecutionPolicy.requireComplete(run.task().specification(), evidence, run.execution().exchanges(), run.execution().artifactEvidence());
                 AnalysisExecutionPolicy.requireTopicsRead(run.task().specification(), evidence, run.execution().exchanges());
@@ -146,10 +153,23 @@ public class DeliveryService implements com.tianmu.agent.runtime.spi.ResponseDel
             var plan=com.tianmu.agent.core.ResponsePlan.of(run.preparedRequest());
             if(plan!=null)com.tianmu.agent.harness.trace.TraceAttributes.apply(
                     io.opentelemetry.api.trace.Span.current(),plan.outcome(answer.text()));
+            reconcileStreamedText(run, answer.text());
             run.succeed(reservation, answer, reason);
             return answer;
         });
     }
+    private static void reconcileStreamedText(RunState run, String finalText) {
+        run.openStreamedText().ifPresent(streamed -> {
+            if (streamed.text().equals(finalText)) return;
+            if (finalText.startsWith(streamed.text())) {
+                String tail = finalText.substring(streamed.text().length());
+                if (!tail.isEmpty()) run.emit("TEXT_DELTA", Map.of("text", tail, "step", streamed.step()));
+            } else {
+                run.emit("TEXT_END", Map.of("step", streamed.step()));
+            }
+        });
+    }
+
     private void validateAnswer(Answer answer, RunState run) {
         boolean conversation = run.task() != null && "conversation".equals(run.task().specification().type());
         if (answer == null || answer.text() == null || answer.text().isBlank() || answer.text().length() > 8000

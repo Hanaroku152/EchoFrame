@@ -91,9 +91,12 @@ public class RunState implements EvidenceContext {
     private final List<Consumer<Snapshot>> terminalObservers = new ArrayList<>();
     // Process-local stop intent. Durable status/events remain unchanged until commit succeeds.
     private record PendingTerminal(Snapshot snapshot, String event, Object data, Object done) {}
+    public record StreamedText(int step, String text) {}
     private PendingTerminal pendingTerminal;
     private Instant terminalRetryAt = Instant.MIN;
     private int terminalCommitFailures;
+    private int openTextStep = -1;
+    private StringBuilder openStreamedText;
     private volatile boolean discarded;
 
     public RunState(AccessScope owner, String message) { this(owner, message, Clock.systemUTC()); }
@@ -285,7 +288,31 @@ public class RunState implements EvidenceContext {
             throw new AgentException("RUN_TERMINATED", "Run already reached a terminal decision");
     }
     public synchronized void nextStep() { steps++; backend.save(this); }
-    public void emit(String type, Object data) { events.append(type, data); }
+    public void emit(String type, Object data) { trackStreamedText(type, data); events.append(type, data); }
+    private synchronized void trackStreamedText(String type, Object data) {
+        if ("TEXT_START".equals(type)) {
+            int step = steps;
+            if (data instanceof Map<?, ?> map && map.get("step") instanceof Number n) step = n.intValue();
+            openTextStep = step;
+            openStreamedText = new StringBuilder();
+        } else if ("TEXT_DELTA".equals(type)) {
+            if (openStreamedText != null && data instanceof Map<?, ?> map && map.get("text") instanceof String s) {
+                int remaining = 16384 - openStreamedText.length();
+                if (remaining > 0) openStreamedText.append(s, 0, Math.min(s.length(), remaining));
+            }
+        } else if ("TEXT_END".equals(type)) {
+            openTextStep = -1;
+            openStreamedText = null;
+        }
+    }
+    private void clearOpenStreamedText() {
+        openTextStep = -1;
+        openStreamedText = null;
+    }
+    public synchronized Optional<StreamedText> openStreamedText() {
+        if (openStreamedText == null || openStreamedText.isEmpty()) return Optional.empty();
+        return Optional.of(new StreamedText(openTextStep, openStreamedText.toString()));
+    }
     public void succeed(Answer value) { succeed(reserveFinalResponse(), value, StopReason.ANSWER); }
     public boolean succeed(TurnControl.Reservation reservation, Answer value, StopReason reason) {
         return publish(reservation, Status.SUCCEEDED, value, null, null, reason);
@@ -348,7 +375,7 @@ public class RunState implements EvidenceContext {
             completed = backend.commit(this, proposed, event, data,
                     Map.of("status", target.name(), "run_id", id.toString(), "stop_reason", reason.name()));
             won = completed.equals(proposed);
-            restore(completed); turnControl.interrupt(completed.stopReason());
+            restore(completed); turnControl.interrupt(completed.stopReason()); clearOpenStreamedText();
             observers = List.copyOf(terminalObservers); terminalObservers.clear();
         }
         if (completed.status() == Status.FAILED || completed.status() == Status.CANCELLED) cancellation.cancel(completed.stopReason());
@@ -374,6 +401,7 @@ public class RunState implements EvidenceContext {
             pendingTerminal = new PendingTerminal(proposed, target == Status.FAILED ? "ERROR" : "ABORT",
                     target == Status.FAILED ? Map.of("code", code) : Map.of("reason", reason.name().toLowerCase(Locale.ROOT)),
                     Map.of("status", target.name(), "run_id", id.toString(), "stop_reason", reason.name()));
+            clearOpenStreamedText();
             turnControl.interrupt(reason);
         }
         // Stop adapters before potentially slow/failing storage I/O. This is not a published terminal.
@@ -392,7 +420,7 @@ public class RunState implements EvidenceContext {
     /** The authority has purged this run. Release local execution without inventing a durable terminal/event. */
     void discard() {
         synchronized (this) {
-            discarded = true; pendingTerminal = null; terminalObservers.clear();
+            discarded = true; pendingTerminal = null; clearOpenStreamedText(); terminalObservers.clear();
             turnControl.interrupt(StopReason.USER_CANCELLED);
         }
         cancellation.cancel(StopReason.USER_CANCELLED);
@@ -429,7 +457,7 @@ public class RunState implements EvidenceContext {
                 throw error;
             }
             won = completed.equals(intent.snapshot());
-            restore(completed); pendingTerminal = null; turnControl.interrupt(completed.stopReason());
+            restore(completed); pendingTerminal = null; clearOpenStreamedText(); turnControl.interrupt(completed.stopReason());
             observers = List.copyOf(terminalObservers); terminalObservers.clear();
         }
         if (completed.status() == Status.FAILED || completed.status() == Status.CANCELLED) cancellation.cancel(completed.stopReason());
