@@ -80,4 +80,65 @@ class CreatorPublicationTest {
         assertThrows(AgentException.class,()->service.confirm(draft.runId(),"1001",0L,corrected,scope));
         assertEquals("PUBLISHED",service.confirm(draft.runId(),draft.videoId(),store.get(draft.runId()).version(),corrected,scope).state());
     }
+    @Test void cancelBeforeConfirmBlocksStalePublishAndPreservesVersionFencing() {
+        var store = new MemoryCreatorDraftStore(); var port = mock(CreatorPublicationPort.class);
+        var beans = new StaticListableBeanFactory(); beans.addBean("port",port);
+        var service = new CreatorPublicationService(store,beans.getBeanProvider(CreatorPublicationPort.class));
+        var draft = draft("COMMENT"); store.create(draft);
+        assertThrows(AgentException.class,()->service.cancel(draft.runId(),"1002",0L,scope));
+        assertThrows(AgentException.class,()->service.cancel(draft.runId(),"1001",99L,scope));
+        var cancelled = service.cancel(draft.runId(),"1001",0L,scope);
+        assertEquals("CANCELLED",cancelled.state());
+        assertEquals(1L,cancelled.version());
+        // Idempotent repeat cancel returns CANCELLED
+        assertEquals("CANCELLED",service.cancel(draft.runId(),"1001",1L,scope).state());
+        // Stale confirm with old version or current version is rejected and never publishes
+        assertThrows(AgentException.class,()->service.confirm(draft.runId(),"1001",0L,draft.items(),scope));
+        assertThrows(AgentException.class,()->service.confirm(draft.runId(),"1001",1L,draft.items(),scope));
+        assertThrows(AgentException.class,()->service.retry(draft.runId(),"1001",1L,draft.items(),scope));
+        verify(port,never()).publish(any(),any());
+    }
+    @Test void explicitRetryChecksReceiptFirstReusesFrozenIdsAndBlocksConflict() {
+        var store = new MemoryCreatorDraftStore(); var port = mock(CreatorPublicationPort.class);
+        var beans = new StaticListableBeanFactory(); beans.addBean("port",port);
+        var service = new CreatorPublicationService(store,beans.getBeanProvider(CreatorPublicationPort.class));
+        var draft = draft("COMMENT"); store.create(draft);
+        var frozen = List.of(new CreatorDraft.Item("123","已冻结正文",null));
+        // Initial confirm times out before reaching business server
+        doThrow(new AgentException("BUSINESS_TIMEOUT","timeout")).doNothing().when(port).publish(any(),any());
+        assertThrows(AgentException.class,()->service.confirm(draft.runId(),"1001",0L,frozen,scope));
+        assertEquals("PUBLISHING",store.get(draft.runId()).state());
+        // Cannot cancel once PUBLISHING
+        assertThrows(AgentException.class,()->service.cancel(draft.runId(),"1001",0L,scope));
+        // Retry rejects modified text or stale version
+        assertThrows(AgentException.class,()->service.retry(draft.runId(),"1001",0L,List.of(new CreatorDraft.Item("123","篡改正文",null)),scope));
+        assertThrows(AgentException.class,()->service.retry(draft.runId(),"1001",99L,frozen,scope));
+        // Partial publish / conflict receipt blocks retry without calling publish again
+        when(port.published(any(),eq(scope))).thenThrow(new AgentException("DRAFT_CONFLICT","partial"));
+        assertThrows(AgentException.class,()->service.retry(draft.runId(),"1001",0L,frozen,scope));
+        verify(port,times(1)).publish(any(),eq(scope));
+        // Receipt confirms 0 items on business server -> explicit retry reuses exact frozen IDs and publishes
+        reset(port);
+        when(port.published(any(),eq(scope))).thenReturn(false);
+        var published = service.retry(draft.runId(),"1001",0L,frozen,scope);
+        assertEquals("PUBLISHED",published.state());
+        assertEquals(frozen,published.items());
+        verify(port,times(1)).publish(argThat(d -> d.items().equals(frozen) && d.version()==1L),eq(scope));
+        // Already published retry returns PUBLISHED idempotently without re-publishing
+        assertEquals("PUBLISHED",service.retry(draft.runId(),"1001",1L,frozen,scope).state());
+        verify(port,times(1)).publish(any(),eq(scope));
+    }
+    @Test void explicitRetryReconcilesLostResponseWithoutDuplicatePublish() {
+        var store = new MemoryCreatorDraftStore(); var port = mock(CreatorPublicationPort.class);
+        var beans = new StaticListableBeanFactory(); beans.addBean("port",port);
+        var service = new CreatorPublicationService(store,beans.getBeanProvider(CreatorPublicationPort.class));
+        var draft = draft("DANMAKU"); store.create(draft);
+        doThrow(new AgentException("BUSINESS_TIMEOUT","response lost")).when(port).publish(any(),any());
+        assertThrows(AgentException.class,()->service.confirm(draft.runId(),"1001",0L,draft.items(),scope));
+        // Business server actually received and saved the batch
+        when(port.published(any(),eq(scope))).thenReturn(true);
+        var reconciled = service.retry(draft.runId(),"1001",0L,draft.items(),scope);
+        assertEquals("PUBLISHED",reconciled.state());
+        verify(port,times(1)).publish(any(),eq(scope));
+    }
 }
