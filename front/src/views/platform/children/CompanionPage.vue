@@ -112,7 +112,7 @@
       <input id="goal-objective" maxlength="500" v-model="objective" placeholder="例如，新手在哪一步卡住了" @input="consent = false" />
       <p v-if="!accountConsented">首次启用说明：Echo-Dots 会继承当前账号权限并逐视频校验归属，读取所选视频的评论、父评论、弹幕原文片段及播放位置，连同关注重点发送给 {{ consentProvider }} 模型服务以归纳观众问题。公开回复或发布仍须你单独确认；暂停或撤销可阻止后续读取，已发送的数据无法收回。</p>
       <p v-else>将继承当前账号的跟进权限并校验该视频归属，无需重复签署或 30 天续签；公开回复或发布仍须单独确认。</p>
-      <label v-if="draftRun"><input type="checkbox" v-model="automatic" @change="if (!accountConsented) consent = false" /> 同时开启自动检查，每 15 分钟检查一次</label>
+      <label v-if="draftRun"><input type="checkbox" v-model="automatic" @change="!accountConsented && (consent = false)" /> 同时开启自动检查，每 15 分钟检查一次</label>
       <label v-if="!accountConsented"><input type="checkbox" v-model="consent" required /> 我已知晓模型接收方（{{ consentProvider }}）和数据用途，确认首次启用</label>
       <div class="actions">
         <el-button native-type="submit" type="primary" :disabled="busy || sessionPending || (!accountConsented && !consent) || !video">开始关注</el-button>
@@ -161,6 +161,7 @@ import AgentWorkspace from '@/views/agent/AgentWorkspace.vue'
 import { nextTick, computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import CompanionFindings from './CompanionFindings.vue'
 import CompanionSchedule from './CompanionSchedule.vue'
+import { enableGoalSchedule, stopScheduledGoal } from '@/agent/echo-goal-proposal.mjs'
 import { agentUser, companionConsent, companionGoals, companionSchedule, getMyVideos } from '@/api/agent'
 import { createVideoPickerSearch } from '@/agent/video-picker.mjs'
 import { buildReturnLocation } from '@/agent/drawer-handoff.mjs'
@@ -260,17 +261,20 @@ async function directCreateGoal(proposal, runId, sessionId) {
   try {
     const res = await companionGoals(payload, null, signal)
     if (signal.aborted) return
-    let goalId = ''
-    try { goalId = await res.json() } catch { /* optional json id */ }
+    const goalId = await res.json()
+    if (!goalId) throw new Error()
+    const active = await enableGoalSchedule(goalId, signal, companionSchedule)
+    if (signal.aborted) return
     const data = await companionGoals(null, null, signal)
     if (signal.aborted) return
     goals.value = data
-    const created = data.find(g => String(g.id) === String(goalId)) || data.find(g => String(g.video) === String(payload.video) && g.state === 'ACTIVE')
+    const created = data.find(g => String(g.id) === String(goalId))
+    if (!created || created.state !== 'ACTIVE') throw new Error()
     receipt.value = {
       runId,
       goalId: created?.id || goalId || '',
       stopped: false,
-      text: formatGoalReceipt({ video: payload.video, title: created?.title || '', objective: payload.objective }),
+      text: active ? formatGoalReceipt({ video: payload.video, title: created?.title || '', objective: payload.objective }) : '已创建关注，自动检查状态未确认，请在任务中核对。',
     }
   } catch {
     if (!signal.aborted) {
@@ -339,7 +343,7 @@ function start(target, runId, focus = '') {
   editingId.value = ''
   objective.value = focus
   draftRun.value = runId || ''
-  automatic.value = false
+  automatic.value = Boolean(runId)
   ideas.value = false
   tab.value = 'create'
   nextTick(() => home.value?.scrollIntoView({block:'start'}))
@@ -371,19 +375,20 @@ async function update(body, id) {
     if (body) {
       const runId = draftRun.value
       const schedule = automatic.value
-      const result = await companionGoals(body, id, signal)
+      const stopping = ['PAUSED', 'REVOKED'].includes(body.state)
+      const activeGoal = stopping && goals.value.find(g => g.id === id && g.state === 'ACTIVE')
+      const result = activeGoal
+        ? await stopScheduledGoal(activeGoal, body, signal, companionSchedule, companionGoals)
+        : await companionGoals(body, id, signal)
       if (signal.aborted) return
       if (body.video !== undefined) {
         if (body.consent) consentStatus.value = { ...(consentStatus.value || {}), consented: true, provider: consentProvider.value }
         if (runId) {
           let text = '已关注视频 ' + body.video + '，可在任务中手动检查。'
           if (schedule) {
-            try {
-              const goal = { id: await result.json(), version: 1 }
-              const state = await companionSchedule(goal,signal,true)
-              if (state.state !== 'ACTIVE') throw new Error()
-              text = '已关注视频 ' + body.video + '，每 15 分钟自动检查一次。'
-            } catch { text = '已关注，自动检查状态未确认，请在任务中核对。' }
+            text = await enableGoalSchedule(await result.json(), signal, companionSchedule)
+              ? '已关注视频 ' + body.video + '，每 15 分钟自动检查一次。'
+              : '已创建关注，自动检查状态未确认，请在任务中核对。'
           }
           if (signal.aborted) return
           receipt.value = { runId, text }

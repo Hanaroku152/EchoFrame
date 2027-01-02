@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {
   buildDirectGoalPayload,
+  enableGoalSchedule,
+  stopScheduledGoal,
   classifyGoalProposal,
   formatGoalReceipt,
   isNativeExpiry,
@@ -89,4 +91,30 @@ test('account-level consent requires first-enable or version change and skips re
   const inherited = buildDirectGoalPayload({ video: '1002', runId: 'run-456', consent: false })
   assert.equal(inherited.consent, false)
   assert.equal(inherited.video, '1002')
+})
+
+test('direct watch only acknowledges a confirmed timer for the created id', async () => {
+  const { signal } = new AbortController()
+  const calls = []
+  const start = async (...args) => { calls.push(args); return { state: 'ACTIVE' } }
+  assert.equal(await enableGoalSchedule('new', signal, start), true)
+  assert.equal(await enableGoalSchedule('', signal, start), false)
+  assert.deepEqual(calls, [[{ id: 'new', version: 1 }, signal, true]])
+  assert.equal(await enableGoalSchedule('new', signal, async () => ({ state: 'OFF' })), false)
+  assert.equal(await enableGoalSchedule('new', signal, async () => { throw new Error() }), false)
+})
+
+test('pause fences the current timer before updating the business revision', async () => {
+  const { signal } = new AbortController()
+  const goal = { id: 'a', version: 2 }
+  const change = { version: 2, state: 'PAUSED' }
+  const calls = []
+  const save = async (...args) => calls.push(args)
+  await assert.rejects(stopScheduledGoal(goal, change, signal, async () => ({ state: 'ACTIVE' }), save))
+  assert.deepEqual(calls, [])
+  await stopScheduledGoal(goal, change, signal, async (...args) => {
+    calls.push(args)
+    return { state: 'OFF' }
+  }, save)
+  assert.deepEqual(calls, [[goal, signal, false], [change, goal.id, signal]])
 })
