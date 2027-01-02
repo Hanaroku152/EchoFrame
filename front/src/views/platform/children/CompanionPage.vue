@@ -161,6 +161,7 @@ import AgentWorkspace from '@/views/agent/AgentWorkspace.vue'
 import { nextTick, computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import CompanionFindings from './CompanionFindings.vue'
 import CompanionSchedule from './CompanionSchedule.vue'
+import { enableGoalSchedule, stopScheduledGoal } from '@/agent/echo-goal-proposal.mjs'
 import { agentUser, companionConsent, companionGoals, companionSchedule, getMyVideos } from '@/api/agent'
 import { createVideoPickerSearch } from '@/agent/video-picker.mjs'
 import { buildReturnLocation } from '@/agent/drawer-handoff.mjs'
@@ -260,17 +261,20 @@ async function directCreateGoal(proposal, runId, sessionId) {
   try {
     const res = await companionGoals(payload, null, signal)
     if (signal.aborted) return
-    let goalId = ''
-    try { goalId = await res.json() } catch { /* optional json id */ }
+    const goalId = await res.json()
+    if (!goalId) throw new Error()
+    const active = await enableGoalSchedule(goalId, signal, companionSchedule)
+    if (signal.aborted) return
     const data = await companionGoals(null, null, signal)
     if (signal.aborted) return
     goals.value = data
-    const created = data.find(g => String(g.id) === String(goalId)) || data.find(g => String(g.video) === String(payload.video) && g.state === 'ACTIVE')
+    const created = data.find(g => String(g.id) === String(goalId))
+    if (!created || created.state !== 'ACTIVE') throw new Error()
     receipt.value = {
       runId,
       goalId: created?.id || goalId || '',
       stopped: false,
-      text: formatGoalReceipt({ video: payload.video, title: created?.title || '', objective: payload.objective }),
+      text: active ? formatGoalReceipt({ video: payload.video, title: created?.title || '', objective: payload.objective }) : '已创建关注，自动检查状态未确认，请在任务中核对。',
     }
   } catch {
     if (!signal.aborted) {
@@ -339,7 +343,7 @@ function start(target, runId, focus = '') {
   editingId.value = ''
   objective.value = focus
   draftRun.value = runId || ''
-  automatic.value = false
+  automatic.value = Boolean(runId)
   ideas.value = false
   tab.value = 'create'
   nextTick(() => home.value?.scrollIntoView({block:'start'}))
@@ -371,19 +375,20 @@ async function update(body, id) {
     if (body) {
       const runId = draftRun.value
       const schedule = automatic.value
-      const result = await companionGoals(body, id, signal)
+      const stopping = ['PAUSED', 'REVOKED'].includes(body.state)
+      const activeGoal = stopping && goals.value.find(g => g.id === id && g.state === 'ACTIVE')
+      const result = activeGoal
+        ? await stopScheduledGoal(activeGoal, body, signal, companionSchedule, companionGoals)
+        : await companionGoals(body, id, signal)
       if (signal.aborted) return
       if (body.video !== undefined) {
         if (body.consent) consentStatus.value = { ...(consentStatus.value || {}), consented: true, provider: consentProvider.value }
         if (runId) {
           let text = '已关注视频 ' + body.video + '，可在任务中手动检查。'
           if (schedule) {
-            try {
-              const goal = { id: await result.json(), version: 1 }
-              const state = await companionSchedule(goal,signal,true)
-              if (state.state !== 'ACTIVE') throw new Error()
-              text = '已关注视频 ' + body.video + '，每 15 分钟自动检查一次。'
-            } catch { text = '已关注，自动检查状态未确认，请在任务中核对。' }
+            text = await enableGoalSchedule(await result.json(), signal, companionSchedule)
+              ? '已关注视频 ' + body.video + '，每 15 分钟自动检查一次。'
+              : '已创建关注，自动检查状态未确认，请在任务中核对。'
           }
           if (signal.aborted) return
           receipt.value = { runId, text }

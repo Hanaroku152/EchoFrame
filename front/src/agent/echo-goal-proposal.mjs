@@ -47,3 +47,20 @@ export function formatGoalReceipt({ video, title, objective }) {
   const focus = objective ? `，重点关注：${objective}` : ''
   return `已开始关注 ${target}${focus}。`
 }
+
+export async function enableGoalSchedule(id, signal, schedule) {
+  if (!id || signal.aborted) return false
+  try {
+    // Only the original creation revision may start a timer on request replay.
+    return (await schedule({ id, version: 1 }, signal, true)).state === 'ACTIVE'
+  } catch {
+    return false
+  }
+}
+
+export async function stopScheduledGoal(goal, change, signal, schedule, save) {
+  // The timer owns the active lease. Fence it before changing the business revision.
+  const { state } = await schedule(goal, signal, false)
+  if (!['OFF', 'DISABLED'].includes(state) || signal.aborted) throw new Error('Stop not confirmed')
+  return save(change, goal.id, signal)
+}
