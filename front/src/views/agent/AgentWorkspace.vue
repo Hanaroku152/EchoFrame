@@ -4,7 +4,7 @@
       <button class="history-close" type="button" aria-label="关闭会话历史" @click="hideNavigation">×</button>
       <router-link class="workspace-brand" to="/">EchoFrame</router-link>
       <button class="new-analysis" :disabled="busy" @click="newAnalysis"><TraceIcon name="plus" :size="16" />新对话</button>
-      <slot v-if="desktop" name="navigation" :focus-chat="returnToMain" />
+      <slot v-if="desktop" name="navigation" :focus-chat="returnToMain" :open-memory="memoryEnabled ? openMemory : null" />
       <div v-if="!desktop || history.length" class="history-heading">
         最近对话 <span>{{ history.length }}</span>
       </div>
@@ -33,7 +33,7 @@
           <nav class="assistant-navigation" aria-label="助手功能">
             <button v-if="memoryEnabled && !companion" ref="memoryToggle" type="button" class="header-action labeled-action" aria-label="管理个人记忆" @click="memoryOpen = true"><TraceIcon name="layers" :size="16" /><span>记忆</span></button>
             <button ref="historyToggle" type="button" class="history-toggle labeled-action" aria-label="打开会话历史" aria-controls="assistant-conversations" :aria-expanded="navigationOpen" @click="toggleNavigation"><svg v-if="companion" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 9h16M4 15h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><TraceIcon v-else name="list" :size="16" /><span>历史</span></button>
-            <slot name="controls" :new-chat="newAnalysis" :busy="busy" />
+            <slot name="controls" :new-chat="newAnalysis" :busy="busy" :open-memory="memoryEnabled ? openMemory : null" />
             <button v-if="!companion" type="button" class="header-action labeled-action mobile-new" aria-label="新对话" :disabled="busy" @click="newAnalysis"><TraceIcon name="plus" :size="16" /><span>新建</span></button>
           </nav>
         </div>
@@ -90,9 +90,9 @@
             aria-label="个人助手对话"
           >
             <template v-for="(turn, index) in timeline" :key="turn.delivery ? turn.key : turn.localId || turn.runId">
-            <div v-if="turn.delivery" class="delivery">
+            <div v-if="turn.delivery" class="delivery" :class="{ 'delivery--handled': !turn.canReply && turn.handledLabel }">
               <button type="button" class="delivery-body" @click="emit('open-delivery', turn)">
-                <span><b v-if="turn.unread">新提醒</b>{{ turn.video }} · {{ messageTime.format(new Date(turn.at)) }}</span>
+                <span><b v-if="turn.unread">新提醒</b><b v-else-if="turn.handledLabel" class="delivery-handled-tag">{{ turn.handledLabel }}</b>{{ turn.video }} · {{ messageTime.format(new Date(turn.at)) }}</span>
                 {{ turn.title }}
               </button>
               <button v-if="turn.canReply" class="text-button" :disabled="busy || needsInput" @click="quoteDelivery(turn)">回复</button>
@@ -305,7 +305,7 @@
           <p v-if="modelError" class="model-error" role="alert">{{ modelError }} <button type="button" class="text-button" :disabled="modelsLoading" @click="refreshModels">重试加载</button></p>
         </form>
         <slot name="dock" :open-memory="memoryEnabled ? openMemory : null" :focus-chat="focusChat" :suggestions="quickSuggestions" :pick="useSuggestion" :occupied="busy || !!focus.trim()" />
-        <slot v-if="companion && !desktop" name="navigation" :focus-chat="focusChat" />
+        <slot v-if="companion && !desktop" name="navigation" :focus-chat="focusChat" :open-memory="memoryEnabled ? openMemory : null" />
       </div>
     </main>
   </div>
@@ -318,7 +318,7 @@ import { mergeMessages, historicalTurns, foldConversationTurns } from '@/agent/s
 import { extractVideoPicker } from '@/agent/video-picker.mjs';
 import VideoPickerCard from '@/components/agent/VideoPickerCard.vue';
 import { storeToRefs } from 'pinia';
-import { assistantState, useAssistantStore } from '@/store/assistant';
+import { useAssistantStore } from '@/store/assistant';
 import { assistantSuggestionGroups } from '@/agent/suggestions.mjs';
 import EchoMark from '@/components/agent/EchoMark.vue';
 import TraceIcon from '@/components/trace/TraceIcon.vue';
@@ -328,7 +328,7 @@ import { isolatedReportReader, reportDocumentHtml, reportScriptHash, resizeIsola
 import VideoContentIndex from '@/components/agent/VideoContentIndex.vue';
 import VideoNotes from '@/components/agent/VideoNotes.vue';
 import { getAssistantModels, handleFinding } from '@/api/agent';
-import { computed, toRefs, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import MemoryManager from '@/components/agent/MemoryManager.vue';
 import AnswerContent from '@/components/agent/AnswerContent.vue';
 import MemoryUsage from '@/components/agent/MemoryUsage.vue';
@@ -463,9 +463,8 @@ const currentQueryRun = computed(() =>
   props.managed ? assistant.runId : props.embedded ? route.query.assistantRunId : route.query.runId
 );
 const messageLimit = 2000;
-// The creator conversation must not replace an open viewer draft or its monitored run.
 const assistant = useAssistantStore();
-const { focus, turns, history, notice, commandReplies, historyMessages, historyCursor, historySession } = props.companion ? toRefs(reactive(assistantState())) : storeToRefs(assistant);
+const { focus, turns, history, notice, commandReplies, historyMessages, historyCursor, historySession } = storeToRefs(assistant);
 const submitting = ref(false),
   cancelling = ref(false),
   loadingRun = ref(false),
@@ -1063,6 +1062,7 @@ watch(
     if (props.companion && !videoId) form.videoId = '';
     if (!props.managed && typeof videoId === 'string' && /^\d{1,19}$/.test(videoId)) form.videoId = videoId;
     if (validRunId(id) && id !== activeRunId.value) restoreRun(id);
+    else if (validRunId(id) && id === activeRunId.value && activeTurn.value && !terminal(activeTurn.value.snapshot?.status)) runMonitor.start(activeTurn.value);
     else if (id && !validRunId(id)) notice.value = '任务链接不正确，请从最近任务重新打开。';
     else if (!id && shouldResetOnEmptyRun({
       previousRunId: previousId,
@@ -1131,6 +1131,8 @@ onBeforeUnmount(() => {
 .quoted-delivery span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1;}
 .delivery span {font-size:15px;font-weight:400;color:var(--workbench-muted);}
 .delivery b {color:#126ac4;margin-right:12px;}
+.delivery--handled {opacity:.78;}
+.delivery--handled .delivery-handled-tag {color:var(--workbench-muted);}
 .delivery:hover {background:#edf4fc;}
 .trace-shortcut {margin-right:16px;white-space:nowrap;}
 .replay-link {display:inline-flex;align-items:center;gap:6px;color:var(--workbench-muted)!important;font-size:13px;margin-top:12px;transition:color .18s ease;}

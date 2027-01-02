@@ -21,6 +21,7 @@ import { watchAssistantIdentity } from '@/lib/assistant-session.mjs'
 import { getAssistantCapabilities } from '@/api/agent'
 import { watchAssistantCapabilities } from '@/lib/assistant-capabilities.mjs'
 const pages = process.env.VUE_APP_PAGES === 'true'
+const companion = process.env.VUE_APP_COMPANION === 'true' && !pages
 const AgentWorkspace = defineAsyncComponent(() => import('@/views/agent/AgentWorkspace.vue'))
 function closeDrawer(restoreFocus = false) {
   assistant.open = false
@@ -43,11 +44,11 @@ function expandToStandalone() {
 const route = useRoute(), router = useRouter(), users = useUserStore(), assistant = useAssistantStore()
 const launcher = ref(null)
 const mounted = ref(false)
-const fullPage = computed(() => route.name === 'AgentWorkspace')
+const fullPage = computed(() => !companion && route.name === 'AgentWorkspace')
 const isHome = computed(() => route.name === 'Index')
 const pageScrolled = ref(window.scrollY > 360)
 function measureScroll() { pageScrolled.value = window.scrollY > 360 }
-const allowedPage = computed(() => route.name !== 'TraceWorkspace' && route.name !== 'Companion')
+const allowedPage = computed(() => route.name !== 'TraceWorkspace' && route.name !== 'Companion' && !(companion && route.name === 'AgentWorkspace'))
 const visible = computed(() => allowedPage.value && (fullPage.value || assistant.open))
 const ownerKey = computed(() => principalKey(users.user))
 const accountKey = computed(() => JSON.stringify([principalKey(users.user), users.user.token || '']))

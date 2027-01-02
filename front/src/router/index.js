@@ -7,10 +7,17 @@ const pages = process.env.VUE_APP_PAGES === 'true'
 const companion = process.env.VUE_APP_COMPANION === 'true' && !pages
 const routes = [
   ...(companion ? [
-    { path: '/platform/companion', name: 'Companion', component: () => import('@/views/platform/children/CompanionPage.vue'), meta: { requestAuth: true } },
+    { path: '/platform/companion', name: 'Companion', redirect: to => ({ path: '/agent', query: to.query }), meta: { requestAuth: true } },
   ] : []),
   { path: '/trace', name: 'TraceWorkspace', component: () => import('@/views/trace/TraceWorkspace.vue'), meta: { requestAuth: false } },
-  { path: '/agent', name: 'AgentWorkspace', component: () => import('@/views/agent/AssistantPage.vue'), meta: { requestAuth: true } },
+  {
+    path: '/agent',
+    name: 'AgentWorkspace',
+    component: companion
+      ? () => import('@/views/platform/children/CompanionPage.vue')
+      : () => import('@/views/agent/AssistantPage.vue'),
+    meta: { requestAuth: true },
+  },
   { path: '/', redirect: '' },
   { path: '', name: 'Index', component: () => import('@/views/IndexVue.vue'), meta: { requestAuth: false } },
   { path: '/category/:categoryId', name: 'Category', component: () => import('@/views/category/CategoryVideo.vue'), meta: { requestAuth: false } },
