@@ -2,7 +2,7 @@
 
 <a href="https://hanaroku152.github.io/EchoFrame/"><img src="images/readme/echoframe.svg" width="296" alt="EchoFrame"></a>
 
-面向视频创作者的开源 AI 工作台。查阅评论与弹幕，回到视频核对观众原话，决定哪些问题值得回复、哪些片段值得改。
+EchoFrame 是一个开源视频平台。观众可以围绕视频提问，创作者可以核对评论和弹幕原话，决定哪些问题值得回复、哪些片段值得改。
 
 [在线体验](https://hanaroku152.github.io/EchoFrame/)　·　[AI 助手](https://hanaroku152.github.io/EchoFrame/#/agent)　·　[Trace Studio](https://hanaroku152.github.io/EchoFrame/#/trace)　·　[产品路线图](docs/ROADMAP.md)　·　[系统架构](#系统架构)　·　[快速开始](#快速开始)
 
@@ -94,7 +94,9 @@
 
 ## 系统架构
 
-**Echo Dots** 是创作中心的常驻搭档，负责持续关注视频反馈。后台按授权读取评论和弹幕，用一次无工具的模型调用归类一批反馈，再由代码核对人数、提醒条件和跨期变化。创作者点击查证或起草时，Dots 将问题和最多三条原话交给现有 Agent Harness，由它管理多轮推理、工具调用和证据校验。对外发布仍须创作者单独确认。
+登录后从首页右下角的「个人助手」进入[主对话](docs/ROADMAP.md#echo)，可以直接提问、交代关注重点和处理提醒。
+
+**当前实现**：Echo Dots 是创作中心的常驻搭档，负责持续关注视频反馈。后台按授权读取评论和弹幕，用一次无工具的模型调用归类一批反馈，再由代码核对人数、提醒条件和跨期变化。创作者点击查证或起草时，Dots 将问题和最多三条原话交给现有 Agent Harness，由它管理多轮推理、工具调用和证据校验。对外发布仍须创作者单独确认。
 
 接入与开关见[常驻搭档配置](docs/companion-grant.md)。为兼容已有部署，路由、接口和配置项沿用 `companion`。
 
