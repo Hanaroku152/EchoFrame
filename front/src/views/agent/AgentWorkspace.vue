@@ -29,7 +29,7 @@
     <main class="workspace-main" :inert="navigationOpen || undefined">
       <header class="workspace-header">
         <div class="workspace-header-leading">
-          <div v-if="!companion" class="assistant-identity"><span class="brand-symbol"><EchoMark /></span><strong>个人助手</strong><span v-if="pages" class="replay-caption">示例回放</span></div>
+          <div v-if="!companion" class="assistant-identity"><span class="brand-symbol"><EchoMark /></span><strong>Echo-Dots</strong><span v-if="pages" class="replay-caption">示例回放</span></div>
           <nav class="assistant-navigation" aria-label="助手功能">
             <button v-if="memoryEnabled && !companion" ref="memoryToggle" type="button" class="header-action labeled-action" aria-label="管理个人记忆" @click="memoryOpen = true"><TraceIcon name="layers" :size="16" /><span>记忆</span></button>
             <button ref="historyToggle" type="button" class="history-toggle labeled-action" aria-label="打开会话历史" aria-controls="assistant-conversations" :aria-expanded="navigationOpen" @click="toggleNavigation"><svg v-if="companion" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 9h16M4 15h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><TraceIcon v-else name="list" :size="16" /><span>历史</span></button>
@@ -41,11 +41,11 @@
           <router-link v-if="pages" class="back-video trace-shortcut" to="/trace">运行追踪</router-link>
           <button v-if="embedded" type="button" class="header-action" aria-label="展开个人助手" title="展开助手" @click="$emit('expand')"><TraceIcon name="fit" :size="18" /></button>
           <button v-if="embedded" type="button" class="header-action close-assistant" aria-label="关闭个人助手" @click="$emit('close')">×</button>
-          <router-link v-else class="back-video" :to="form.videoId ? '/video/' + form.videoId : '/'">返回{{ form.videoId ? '视频' : '网站' }} ↗</router-link>
+          <router-link v-else class="back-video" :to="returnLocation">返回{{ returnLabel }} ↗</router-link>
         </div>
       </header>
       <MemoryManager v-if="memoryOpen" :video-id="form.videoId" @close="closeMemory" />
-      <VideoContentIndex v-if="!companion && form.videoId && !contextPending" :key="form.videoId" :video-id="form.videoId" :video-title="contextTitle" @remove="form.videoId = ''" />
+      <VideoContentIndex v-if="!companion && form.videoId && !contextPending" :key="form.videoId" :video-id="form.videoId" :video-title="activeVideoTitle" @remove="clearDraftVideo" />
       <VideoNotes v-if="!companion && form.videoId && !contextPending" :key="form.videoId" :video-id="form.videoId" />
       <div ref="conversationElement" class="conversation-scroll" :style="fadeStyle" @scroll.passive="trackConversationScroll" @wheel.passive="markConversationIntent" @touchstart.passive="markConversationIntent" @keydown="markConversationIntent">
         <div ref="conversationContent" class="workspace-content">
@@ -103,7 +103,7 @@
               </time>
               <div class="user-question">
                 <span>你</span>
-                <p>{{ companion ? findingQuestion(turn.message) : turn.message }}<small v-if="turn.videoId && isSegmentQuestion(turn.message)" class="turn-video"> · {{ turn.videoTitle || '当前视频' }}{{ turn.playbackMs != null ? ' · ' + Math.floor(turn.playbackMs / 60000) + ':' + String(Math.floor(turn.playbackMs / 1000) % 60).padStart(2, '0') : '' }}</small></p>
+                <p>{{ companion ? findingQuestion(turn.message) : turn.message }}<small v-if="turn.videoId" class="turn-video"> · {{ turn.videoTitle || '当前视频' }}{{ turn.playbackMs != null ? ' · ' + formatPlaybackTimestamp(turn.playbackMs) : '' }}</small></p>
               </div>
               <section v-if="turn.command === 'log'" class="assistant-result" aria-label="Trace ID 回复">
                 <div class="result-heading"><span class="assistant-avatar" aria-hidden="true"><EchoMark /></span><strong>EchoFrame</strong></div>
@@ -252,6 +252,11 @@
       </div>
       <div class="composer-wrap" :class="{ 'is-generating': running && !paused }">
         <Transition name="workbench-popover"><button v-if="showJump" type="button" class="jump-to-latest" @click="jumpToLatest"><TraceIcon name="down" :size="desktop ? 20 : 14" /><span :class="{ 'sr-only': desktop }">回到最新</span></button></Transition>
+        <div v-if="draftVideoStale" class="quoted-delivery draft-video-ref" role="status">
+          <span>草稿仍引用《{{ draftVideoLabel }}》</span>
+          <button v-if="props.videoId" type="button" class="text-button" :disabled="submitting" @click="useCurrentPageVideo">改用当前视频</button>
+          <button type="button" class="text-button" :disabled="submitting" @click="clearDraftVideo">移除引用</button>
+        </div>
         <div v-if="quoted" class="quoted-delivery">
           <span>回复《{{ quoted.video }}》· {{ quoted.title }}</span>
           <button class="text-button" :disabled="submitting" @click="quoted = null">取消引用</button>
@@ -308,6 +313,7 @@
 <script setup>
 /* global defineProps, defineEmits */
 import { mergeTimeline, replyCandidates, findingQuestion, findingAnswer, sampleSeconds, timestamp } from '@/agent/delivery-timeline.mjs';
+import { buildReturnLocation, formatPlaybackTimestamp, freezeMessageVideoContext, reconcileDraftVideoContext, shouldResetOnEmptyRun } from '@/agent/drawer-handoff.mjs';
 import { mergeMessages, historicalTurns, foldConversationTurns } from '@/agent/session-history.mjs';
 import { extractVideoPicker } from '@/agent/video-picker.mjs';
 import VideoPickerCard from '@/components/agent/VideoPickerCard.vue';
@@ -438,7 +444,21 @@ const suggestionGroups = computed(() => pages
   ? [{ id: 'general', items: replay.choices(activeTurn.value?.snapshot.status === 'CANCELLED' ? undefined : activeTurn.value?.snapshot.demoCase, recordings) }]
   : assistantSuggestionGroups({ videoId: form.videoId, creator: props.creator, pending: props.contextPending }));
 const quickSuggestions = computed(() => suggestionGroups.value.flatMap(group => group.items));
-const contextTitle = computed(() => (props.videoId === form.videoId ? props.videoTitle : ''));
+const activeVideoTitle = computed(() => (props.videoId && props.videoId === form.videoId ? props.videoTitle : assistant.draftVideoId === form.videoId ? assistant.draftVideoTitle : ''));
+const draftVideoStale = computed(() => props.managed && !props.companion && !!focus.value.trim() && !!form.videoId && form.videoId !== props.videoId);
+const draftVideoLabel = computed(() => activeVideoTitle.value || `视频 ${form.videoId}`);
+const returnLocation = computed(() => buildReturnLocation(assistant.returnTo, form.videoId));
+const returnLabel = computed(() => (assistant.returnTo?.videoId || form.videoId ? '视频' : '网站'));
+function useCurrentPageVideo() {
+  form.videoId = props.videoId || '';
+  assistant.draftVideoId = '';
+  assistant.draftVideoTitle = '';
+}
+function clearDraftVideo() {
+  form.videoId = '';
+  assistant.draftVideoId = '';
+  assistant.draftVideoTitle = '';
+}
 const currentQueryRun = computed(() =>
   props.managed ? assistant.runId : props.embedded ? route.query.assistantRunId : route.query.runId
 );
@@ -558,9 +578,6 @@ function failureLabel(code) {
   );
 }
 const isTerminal = terminal;
-function isSegmentQuestion(message = '') {
-  return /当前(?:播放|画面|片段|视频位置)|此刻|这一(?:段|帧)|这个片段|某个片段|第\s*\d+\s*(?:秒|分钟)|\d{1,2}:\d{2}|时间点|播放位置|附近的画面/i.test(message);
-}
 const messageTime = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 function startsGroup(turn, previous) {
   const at = Date.parse(turn.snapshot?.createdAt);
@@ -676,9 +693,15 @@ async function submit() {
   if (busy.value) return;
   notice.value = '';
   let body;
+  const frozenVideo = freezeMessageVideoContext({
+    videoId: quoted.value ? '' : form.videoId,
+    videoTitle: activeVideoTitle.value,
+    playbackMs: props.playbackMs,
+    currentPageVideoId: props.videoId,
+  });
   try {
-    body = buildChatRequest(focus.value, quoted.value ? '' : form.videoId, contextTitle.value);
-    if (body.context && Number.isSafeInteger(props.playbackMs) && props.playbackMs >= 0 && props.playbackMs <= 3600000) body.context.playbackMs = props.playbackMs;
+    body = buildChatRequest(focus.value, frozenVideo.videoId, frozenVideo.videoTitle);
+    if (body.context && frozenVideo.playbackMs != null) body.context.playbackMs = frozenVideo.playbackMs;
   } catch (error) {
     notice.value = error.message;
     return;
@@ -755,6 +778,11 @@ async function submit() {
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) freshTurn.value = turn;
     turns.value.push(turn);
     focus.value = '';
+    if (props.managed) {
+      assistant.draftVideoId = '';
+      assistant.draftVideoTitle = '';
+      form.videoId = props.videoId || '';
+    }
     applySnapshot(turn, snapshot);
     runMonitor.start(turn);
     await replaceRun(snapshot.runId);
@@ -1011,23 +1039,46 @@ readHistory();
 if (props.managed) {
   try { assistant.runId = route.query.runId || route.query.assistantRunId || sessionStorage.getItem(`assistant_run_${ownerId.value}`) || ''; } catch { /* optional */ }
 }
-watch(() => props.videoId, id => { if (props.managed) form.videoId = id || ''; }, { immediate: true, flush: 'sync' });
+watch(() => [props.videoId, props.videoTitle], ([id, title], previous) => {
+  if (!props.managed) return;
+  const prevId = previous?.[0] || '';
+  const prevTitle = previous?.[1] || '';
+  const reconciled = reconcileDraftVideoContext({
+    currentVideoId: id || '',
+    currentVideoTitle: title || '',
+    boundVideoId: form.videoId || assistant.draftVideoId || '',
+    boundVideoTitle: (form.videoId && form.videoId === prevId ? prevTitle : assistant.draftVideoTitle) || '',
+    hasDraftText: !!focus.value.trim(),
+  });
+  form.videoId = reconciled.videoId;
+  assistant.draftVideoId = reconciled.stale ? reconciled.videoId : '';
+  assistant.draftVideoTitle = reconciled.stale ? reconciled.videoTitle : '';
+}, { immediate: true, flush: 'sync' });
 watch(() => route.query.runId || route.query.assistantRunId, id => { if (props.managed && validRunId(id)) assistant.runId = id; });
 watch(
   () => [currentQueryRun.value, props.videoId || route.query.videoId, mainRoute.value],
-  ([id, videoId]) => {
+  ([id, videoId], previous) => {
+    const previousId = previous?.[0] || '';
     quoted.value = null;
     if (props.companion && !videoId) form.videoId = '';
     if (!props.managed && typeof videoId === 'string' && /^\d{1,19}$/.test(videoId)) form.videoId = videoId;
     if (validRunId(id) && id !== activeRunId.value) restoreRun(id);
     else if (id && !validRunId(id)) notice.value = '任务链接不正确，请从最近任务重新打开。';
-    else if (!id && (activeTurn.value || mainRoute.value || historySession.value)) {
+    else if (!id && shouldResetOnEmptyRun({
+      previousRunId: previousId,
+      hasActiveTurn: !!activeTurn.value,
+      hasHistorySession: !!historySession.value,
+      mainRoute: mainRoute.value,
+      submitting: submitting.value,
+      managed: props.managed,
+      hasDraftText: !!focus.value.trim(),
+    })) {
       historyController?.abort(); loadingHistory.value = false;
       historyMessages.value = []; historyCursor.value = ''; historySession.value = '';
       commandReplies.value = [];
       stopMonitoring();
       turns.value = [];
-      focus.value = '';
+      if (!props.managed) focus.value = '';
       notice.value = '';
       if (mainRoute.value) openMain();
     }
@@ -1050,7 +1101,14 @@ watch(
     else router.replace('/');
   }
 );
-watch(focus, () => nextTick(resizeComposer));
+watch(focus, value => {
+  if (props.managed && !value.trim() && assistant.draftVideoId) {
+    assistant.draftVideoId = '';
+    assistant.draftVideoTitle = '';
+    form.videoId = props.videoId || '';
+  }
+  nextTick(resizeComposer);
+});
 onBeforeUnmount(() => {
   window.removeEventListener('message', handleReportPreviewResize);
   reportPreviewObservers.forEach(observer => observer.disconnect());
