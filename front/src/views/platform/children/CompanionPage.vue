@@ -48,10 +48,34 @@
         </div>
       </details>
     </template>
-    <template #goal-draft="{ proposal, runId }">
-      <p v-if="receipt?.runId === runId" role="status">{{ receipt.text }}</p>
-      <button v-else-if="proposal.action === 'CREATE'" type="button" class="review-task" :disabled="busy"
-        @click="start(proposal.video, runId, proposal.objective)">{{ proposal.video ? '核对视频 ' + proposal.video + ' 的授权范围' : '选择要关注的视频' }}</button>
+    <template #goal-draft="{ proposal, runId, sessionId }">
+      <div v-if="receipt?.runId === runId" class="goal-receipt" role="status">
+        <span>{{ receipt.text }}</span>
+        <button v-if="receipt.goalId && !receipt.stopped" type="button" class="review-task review-task--danger" :disabled="busy"
+          @click="stopCreatedGoal(receipt.goalId, runId)">停止</button>
+      </div>
+      <div v-else-if="dismissedProposals.has(runId)" class="goal-receipt" role="status">
+        <span>已取消本次关注设置。</span>
+      </div>
+      <div v-else-if="classifyGoalProposal(proposal).kind === 'DIRECT_CREATE'" class="task-proposal">
+        <span v-if="autoCreatingRunId === runId" role="status">正在创建关注任务…</span>
+        <template v-else>
+          <button type="button" class="review-task" :disabled="busy"
+            @click="directCreateGoal(proposal, runId, sessionId)">直接关注视频 {{ proposal.video }}{{ proposal.objective ? '（重点：' + proposal.objective + '）' : '' }}</button>
+          <button type="button" class="review-task review-task--muted" :disabled="busy"
+            @click="start(proposal.video, runId, proposal.objective)">手动核对范围</button>
+          <button type="button" class="review-task review-task--muted" :disabled="busy"
+            @click="dismissProposal(runId)">取消</button>
+        </template>
+      </div>
+      <div v-else-if="classifyGoalProposal(proposal).kind === 'CLARIFY_VIDEO'" class="task-proposal goal-clarify-card">
+        <button v-for="vid in classifyGoalProposal(proposal).candidates" :key="vid" type="button" class="review-task" :disabled="busy"
+          @click="directCreateGoal({ ...proposal, video: vid }, runId, sessionId)">关注视频 {{ vid }}</button>
+        <button type="button" class="review-task" :disabled="busy"
+          @click="start('', runId, proposal.objective)">选择要关注的视频</button>
+        <button type="button" class="review-task review-task--muted" :disabled="busy"
+          @click="dismissProposal(runId)">取消</button>
+      </div>
       <button v-else-if="proposal.action === 'LIST'" type="button" class="review-task" @click="toggle">查看关注任务</button>
       <div v-else-if="operations[proposal.action]" class="task-proposal">
         <p>{{ operations[proposal.action].description }}</p>
@@ -140,6 +164,7 @@ import CompanionSchedule from './CompanionSchedule.vue'
 import { agentUser, companionGoals, companionSchedule, getMyVideos } from '@/api/agent'
 import { createVideoPickerSearch } from '@/agent/video-picker.mjs'
 import { buildReturnLocation } from '@/agent/drawer-handoff.mjs'
+import { buildDirectGoalPayload, classifyGoalProposal, formatGoalReceipt } from '@/agent/echo-goal-proposal.mjs'
 import { useAssistantStore } from '@/store/assistant'
 
 function expiry(utc) {
@@ -197,6 +222,61 @@ function toggle() {
   else openWatching()
 }
 const draftRun = ref(''), automatic = ref(false), receipt = ref(null)
+const autoCreatingRunId = ref('')
+const dismissedProposals = ref(new Set())
+function dismissProposal(runId) {
+  const next = new Set(dismissedProposals.value)
+  next.add(runId)
+  dismissedProposals.value = next
+}
+async function directCreateGoal(proposal, runId, sessionId) {
+  if (busy.value) return
+  const payload = buildDirectGoalPayload({
+    video: proposal.video,
+    objective: proposal.objective,
+    sessionId,
+    runId,
+  })
+  if (!payload) return
+  autoCreatingRunId.value = runId
+  controller = new AbortController()
+  const { signal } = controller
+  busy.value = true
+  error.value = ''
+  try {
+    const res = await companionGoals(payload, null, signal)
+    if (signal.aborted) return
+    let goalId = ''
+    try { goalId = await res.json() } catch { /* optional json id */ }
+    const data = await companionGoals(null, null, signal)
+    if (signal.aborted) return
+    goals.value = data
+    const created = data.find(g => String(g.id) === String(goalId)) || data.find(g => String(g.video) === String(payload.video) && g.state === 'ACTIVE')
+    receipt.value = {
+      runId,
+      goalId: created?.id || goalId || '',
+      stopped: false,
+      text: formatGoalReceipt({ video: payload.video, title: created?.title || '', objective: payload.objective }),
+    }
+  } catch {
+    if (!signal.aborted) {
+      error.value = '未能直接创建关注，请核对视频归属或重试。'
+    }
+  } finally {
+    if (!signal.aborted) {
+      busy.value = false
+      autoCreatingRunId.value = ''
+    }
+  }
+}
+async function stopCreatedGoal(goalId, runId) {
+  const target = goals.value.find(g => String(g.id) === String(goalId))
+  if (!target || busy.value) return
+  await update({ version: target.version, state: 'PAUSED' }, target.id)
+  if (goals.value.some(g => g.id === target.id && g.state === 'PAUSED')) {
+    receipt.value = { runId, goalId: target.id, stopped: true, text: `已停止关注《${target.title || '视频 ' + target.video}》。` }
+  }
+}
 const operations = {
   PAUSED: { from: 'ACTIVE', label: '确认暂停', description: '暂停后停止读取新反馈，已有发现仍保留。' },
   ACTIVE: { from: 'PAUSED', label: '确认恢复', description: '恢复后可以手动检查，自动检查需另行开启。' },
@@ -342,8 +422,11 @@ onBeforeUnmount(reset)
 <style scoped>
 .panel :deep(.workspace-content > :not(.companion)),
 .panel :deep(.composer-wrap > :not(.dock)) {display:none;}
-.task-proposal {display:grid;gap:10px;justify-items:start;}
+.task-proposal {display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
+.goal-receipt {display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:8px 12px;border-radius:14px;background:#f3f7fc;color:#141415;font-size:14px;}
 .review-task {font:inherit;color:#126ac4;background:#eef6ff;border:0;border-radius:18px;padding:10px 16px;cursor:pointer;overflow-wrap:anywhere;}
+.review-task--muted {background:#f2f3f5;color:#52565c;}
+.review-task--danger {background:#fdeeee;color:#a12b2b;padding:6px 12px;}
 .review-task:disabled {opacity:.55;cursor:default;}
 .head-tools,.dock,.portrait strong {background:linear-gradient(#f6f6f7,#fff);border:1px solid #dedfe1;box-shadow:inset 0 1px 3px #00000006,0 3px 13px #00000006;}
 .head-tools,.dock {display:flex;align-items:center;border-radius:40px;}

@@ -11,9 +11,9 @@ import org.springframework.stereotype.Component;
 import java.util.*;
 import java.util.regex.Pattern;
 
-/** Only propose a task. The creator still chooses an owned video and confirms the operation. */
+/** Proposes a goal task from explicit creator instructions; ambiguous targets stay in clarification. */
 @Component
-@ConditionalOnProperty(name="companion.enabled",havingValue="true")
+@ConditionalOnProperty(name="companion.enabled",havingValue="true",matchIfMissing=true)
 public final class CompanionGoalTask {
     private static final Pattern COMMAND = Pattern.compile(
             "^(?:请|麻烦|帮我|帮忙|你|给我|以后|今后|从现在开始|每天|持续|长期|一直|自动|定期|继续|，|,)*"
@@ -50,11 +50,16 @@ public final class CompanionGoalTask {
         conditions.put("action",action);
         if (parts.length==2) conditions.put("objective",parts[1].strip());
         if (video!=null) conditions.put("video",video);
+        else if (action.equals("CREATE") && ids.size()>1) conditions.put("candidates",ids);
         var spec=new Specification("companion.goal",conditions,Map.of());
         var request=new PreparedRequest(message,message,Emotion.UNKNOWN,Set.of(),Set.of("intent","understanding","emotion"),Intent.OTHER,spec);
         String reply=switch(action) {
-            case "CREATE" -> video==null ? "想持续关注哪一期？请选择视频并确认读取范围。" : "请核对视频和读取范围，确认后才会开始关注。";
-            case "LIST" -> "可以在任务里查看关注的视频和自动检查状态。";
+            case "CREATE" -> video!=null
+                    ? "已收到关注交办（视频 " + video + (parts.length==2 ? "，重点：" + parts[1].strip() : "") + "），正在为你创建关注。"
+                    : ids.size()>1
+                    ? "提到了多个视频（" + String.join("、",ids) + "），想持续关注哪一期？请选择具体视频，或取消。"
+                    : "想持续关注哪一期？请选择具体视频，或取消。";
+            case "LIST" -> "可以在「正在关注」里查看关注的视频和自动检查状态。";
             default -> "请核对要调整的任务，确认前不会改变设置。";
         };
         return Optional.of(new Result(Route.DIRECT,request,null,null,new Answer(reply,List.of())));

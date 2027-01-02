@@ -4,16 +4,15 @@ import { hasAuthToken } from '@/lib/auth'
 
 
 const pages = process.env.VUE_APP_PAGES === 'true'
-const companion = process.env.VUE_APP_COMPANION === 'true' && !pages
 const routes = [
-  ...(companion ? [
+  ...(!pages ? [
     { path: '/platform/companion', name: 'Companion', redirect: to => ({ path: '/agent', query: to.query }), meta: { requestAuth: true } },
   ] : []),
   { path: '/trace', name: 'TraceWorkspace', component: () => import('@/views/trace/TraceWorkspace.vue'), meta: { requestAuth: false } },
   {
     path: '/agent',
     name: 'AgentWorkspace',
-    component: companion
+    component: !pages
       ? () => import('@/views/platform/children/CompanionPage.vue')
       : () => import('@/views/agent/AssistantPage.vue'),
     meta: { requestAuth: true },
@@ -26,7 +25,7 @@ const routes = [
   // 创作中心、投稿路由
   {
     path: '/platform',
-    redirect: companion ? '/platform/companion' : '/platform/home',
+    redirect: '/platform/home',
     component: () => import('@/views/platform/PlatformView.vue'),
     children: [
       { path: '/platform/manuscripts', component: () => import('@/views/platform/children/PlatformManage.vue'), props: { kind: 'videos' }, meta: { requestAuth: true } },

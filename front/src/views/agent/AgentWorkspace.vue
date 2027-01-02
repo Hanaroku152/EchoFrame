@@ -148,9 +148,11 @@
                   @select="item => pickVideo(turn, item)"
                 />
                 <AnswerContent v-if="turn.snapshot?.answer" class="answer-text" :text="displayReportAnswer(turn.runId, presentedAnswer(turn).text)" />
-                <slot v-if="companion && turn.runId === activeRunId && turn.snapshot?.status === 'SUCCEEDED'
+                <slot v-if="turn.runId === activeRunId && turn.snapshot?.status === 'SUCCEEDED'
                       && turn.snapshot.route === 'DIRECT' && turn.snapshot.preparation?.specification?.type === 'companion.goal'"
-                  name="goal-draft" :proposal="turn.snapshot.preparation.specification.conditions" :run-id="turn.runId" />
+                  name="goal-draft" :proposal="turn.snapshot.preparation.specification.conditions" :run-id="turn.runId" :session-id="turn.snapshot.sessionId || historySession || ''">
+                  <button type="button" class="drawer-goal-link" @click="emit('expand')">前往 Echo-Dots 完成关注设置 ↗</button>
+                </slot>
                 <router-link v-if="pages && turn.snapshot?.traceId && ['SUCCEEDED','NEEDS_INPUT'].includes(turn.snapshot.status)" class="replay-link" :to="{path:'/trace',query:{traceId:turn.snapshot.traceId}}">
                   <TraceIcon name="route" :size="15" />查看执行过程 ↗
                 </router-link>
@@ -670,7 +672,7 @@ function replaceRun(id, videoId = form.videoId, topic = false) {
   return props.embedded
     ? router.replace({ query: { ...route.query, assistant: '1', assistantRunId: id || undefined } })
     : router.replace({
-        name: props.companion ? 'Companion' : 'AgentWorkspace',
+        name: 'AgentWorkspace',
         query: { runId: id || undefined, videoId: videoId || undefined, topic: topic ? 'new' : undefined },
       });
 }
