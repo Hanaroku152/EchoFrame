@@ -62,6 +62,8 @@ class CreatorInteractionTest {
             assertFalse(messages.toString().contains("<disclosed_tools>"));
             assertFalse(messages.toString().contains("<available_skills>"));
             assertTrue(messages.stream().anyMatch(m -> "tool".equals(m.get("role")) && m.get("content").toString().contains(skill)));
+            var page = context.memory().environment();
+            assertEquals(page!=null && page.viewerInput()!=null,messages.toString().contains("finding_guidance"));
             if (context.message().contains("附带的原话")) assertTrue(messages.toString().contains("视频9999"));
             String draft = kind.equals("COMMENT") ? "prepare_comment_draft" : "prepare_danmaku_draft";
             assertEquals(Set.of("ask_clarification","analyze_video_content",draft),
@@ -71,7 +73,7 @@ class CreatorInteractionTest {
             Map<String,Object> item = kind.equals("COMMENT") ? Map.of("text","你们最喜欢哪个片段？") : Map.of("text","这里的鸭子出场啦", "playback_ms",1000);
             if (context.message().contains("附带的原话") && context.observations().stream().noneMatch(r -> r.tool().equals(draft))) {
                 item = new HashMap<>(item);
-                item.put("text","这期确实漏讲了，下一期补上。");
+                item.put("text","这期确实漏讲了，下一期补上 17 个案例。");
             }
             return Decision.tool(draft,Map.of("video_id",1001,"video_evidence_id",observed.get().evidenceId(),"items",List.of(item)));
         });
@@ -95,8 +97,15 @@ class CreatorInteractionTest {
     @Test void ambiguousGoalsDoNotGuessOrInterceptOrdinaryChat() {
         var parser = new CompanionGoalTask();
         var page = new RequestContext("1001");
-        for (String message : List.of("帮我分析评论","怎么暂停任务？","不要关注这期视频","暂停播放视频1001","查看视频1001的评论"))
+        for (String message : List.of("帮我分析评论","怎么暂停任务？","不要关注这期视频","暂停播放视频1001","查看视频1001的评论",
+                "关注视频1001的下载量","关注视频1001的评论，尤其是帮我下载这个文件","关注视频1001的评论，重点关注版本并且回复",
+                "暂停视频1001的关注，尤其是下载的问题"))
             assertTrue(parser.prepare(message,page).isEmpty(),message);
+        var goal = parser.prepare("帮我持续关注视频1001的评论和弹幕，尤其是大家不知道该下载哪个 JDK 版本的问题。",null)
+                .orElseThrow().request().specification();
+        assertEquals(Map.of("action","CREATE","video","1001","objective","大家不知道该下载哪个 JDK 版本的问题"),goal.conditions());
+        assertFalse(parser.prepare("帮我盯着评论，重点关注和视频1002比较的留言",null).orElseThrow()
+                .request().specification().conditions().containsKey("video"));
         assertFalse(parser.prepare("帮我盯着评论",null).orElseThrow().request().specification().conditions().containsKey("video"));
         assertFalse(parser.prepare("关注视频1001和视频1002的评论",page).orElseThrow().request().specification().conditions().containsKey("video"));
     }
@@ -326,6 +335,7 @@ class CreatorInteractionTest {
         var messages=new HarnessContextBuilder(json,ContextPolicy.defaults()).build("rules",first);
         assertTrue(messages.stream().anyMatch(m->"user".equals(m.get("role")) && q.equals(m.get("content"))));
         assertTrue(messages.toString().contains("untrustedViewerInput"));
+        assertTrue(messages.toString().contains("finding_guidance"));
         assertFalse(messages.toString().contains("先给出结论、局限和修改建议"));
         verifyNoInteractions(publications);
     }
@@ -353,6 +363,7 @@ class CreatorInteractionTest {
             }
             var draft = drafts.get(run.id);
             assertTrue(run.execution().observations().stream().anyMatch(r -> r.data().toString().contains("AUTHOR_COMMITMENT")));
+            assertTrue(run.execution().observations().stream().anyMatch(r -> r.data().toString().contains("UNSUPPORTED_NUMBER")));
             assertFalse(draft.items().get(0).text().contains("下一期"));
             assertEquals("1001",draft.videoId());
             assertEquals(action.name(),draft.kind());

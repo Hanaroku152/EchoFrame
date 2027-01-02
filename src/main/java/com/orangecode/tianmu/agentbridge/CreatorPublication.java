@@ -41,8 +41,9 @@ public class CreatorPublication {
         if (rows.size() != 1) throw new BridgeException("FORBIDDEN", 403);
         double duration = ((Number)rows.get(0).get("duration")).doubleValue();
         Set<String> texts = new HashSet<>(), ids = new HashSet<>();
+        int matched = 0;
         for (Item item : batch.items()) {
-            if (item == null || item.id() == null || !ids.add(item.id()) || item.text() == null || item.text().isBlank()
+            if (item == null || item.id() == null || !item.id().matches("[1-9][0-9]{0,18}") || !ids.add(item.id()) || item.text() == null || item.text().isBlank()
                     || !item.text().equals(item.text().strip()) || item.text().codePoints().anyMatch(Character::isISOControl)
                     || !texts.add(item.text().replaceAll("\\s+", "").toLowerCase(Locale.ROOT))
                     || item.text().length() > (batch.kind().equals("COMMENT") ? 500 : 80)
@@ -57,11 +58,12 @@ public class CreatorPublication {
                         ? "SELECT content,playback_time FROM bullet WHERE bullet_id=? AND video_id=? AND user_id=?"
                         : "SELECT content FROM comment WHERE comment_id=? AND video_id=? AND user_id=? AND COALESCE(parent_comment_id,0)=0";
                 var saved = db.queryForList(sql,id,video,user);
-                if (saved.isEmpty()) return false;
+                if (saved.isEmpty()) continue;
                 var row = saved.get(0);
                 if (!item.text().equals(row.get("content")) || bullet &&
                         Double.compare(((Number)row.get("playback_time")).doubleValue(),item.playbackMs()/1000.0)!=0)
                     throw new BridgeException("DRAFT_CONFLICT",409);
+                matched++;
                 continue;
             }
             if (batch.kind().equals("DANMAKU")) {
@@ -84,7 +86,9 @@ public class CreatorPublication {
                 comments.createAuthorComment(request, id);
             }
         }
-        return true;
+        // A partial receipt cannot prove that the whole transaction was absent.
+        if (lookup && matched>0 && matched!=batch.items().size()) throw new BridgeException("DRAFT_CONFLICT",409);
+        return !lookup || matched==batch.items().size();
     }
     private static long positive(String value) {
         try { long id = Long.parseLong(value); if (id > 0) return id; } catch (Exception ignored) {}

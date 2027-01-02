@@ -21,8 +21,11 @@ public final class CompanionGoalTask {
 
     public Optional<Result> prepare(String message, RequestContext page) {
         if (page!=null && page.viewerInput()!=null) return Optional.empty();
-        String text=message.strip().replace(" ","").replaceFirst("[。！!]$","");
-        var match=COMMAND.matcher(text);
+        String input=message.strip().replaceFirst("[。！!]$","");
+        String[] parts=input.split("[，,]\\s*(?:尤其是|重点关注|主要关注|特别是)\\s*",2);
+        String text=input.replace(" ","");
+        String command=parts[0].replace(" ","");
+        var match=COMMAND.matcher(command);
         if (!match.matches() || text.matches(".*(?:不要|不用|别再|能否|怎么|如何|是否|[？?；;]|然后|顺便|并且|为什么|什么意思).*")) return Optional.empty();
         String target=match.group(2);
         if (target.matches(".*(?:暂停|恢复|撤销|取消关注|关闭|开启).*")) return Optional.empty();
@@ -37,12 +40,15 @@ public final class CompanionGoalTask {
             default -> feedback || target.contains("视频") ? "CREATE" : null;
         };
         if (action==null || !(task || feedback || text.contains("视频") || text.endsWith("撤销授权"))) return Optional.empty();
-        if (text.matches(".*(?:播放|上传|下载|直播|发布|发送|回复|生成报告).*")) return Optional.empty();
-        var ids=DanmakuTarget.matcher(text).results().map(m->m.group(1)).distinct().toList();
+        if (text.matches(".*(?:播放|上传|直播|发布|发送|回复|生成报告).*") || command.contains("下载")) return Optional.empty();
+        if (parts.length==2 && (!action.equals("CREATE") || parts[1].isBlank() || parts[1].length()>500
+                || parts[1].matches("(?s).*(?:暂停|恢复|撤销|取消关注|关闭|开启|帮我|[\\r\\n]).*"))) return Optional.empty();
+        var ids=DanmakuTarget.matcher(command).results().map(m->m.group(1)).distinct().toList();
         String video=ids.size()==1 && !target.matches(".*(?:和|、|以及)视频.*") ? ids.get(0) : ids.isEmpty() && page!=null
                 && target.matches(".*(?:这期|这条|这个|当前).*") ? page.videoId() : null;
         var conditions=new LinkedHashMap<String,Object>();
         conditions.put("action",action);
+        if (parts.length==2) conditions.put("objective",parts[1].strip());
         if (video!=null) conditions.put("video",video);
         var spec=new Specification("companion.goal",conditions,Map.of());
         var request=new PreparedRequest(message,message,Emotion.UNKNOWN,Set.of(),Set.of("intent","understanding","emotion"),Intent.OTHER,spec);

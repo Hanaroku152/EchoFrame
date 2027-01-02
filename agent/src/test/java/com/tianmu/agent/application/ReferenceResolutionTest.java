@@ -11,6 +11,15 @@ import java.time.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ReferenceResolutionTest {
+    @Test void pageReferencesDoNotSearchForAnInstructionAsATitle() {
+        var date = LocalDate.now();
+        for (String text : List.of("请根据这期视频的内容，告诉我视频里怎么检查 Java 是否安装成功，给我对应的时间点。",
+                "请看这期视频，告诉我演示了什么命令？","基于这个视频，概括一下画面"))
+            assertTrue(VideoDiscovery.request(text,date).isEmpty(),text);
+        assertEquals("根据",VideoDiscovery.request("请看《根据》这期视频",date).orElseThrow().query());
+        assertEquals("Java入门",VideoDiscovery.request("Java入门这期视频讲了什么？",date).orElseThrow().query());
+    }
+
     @Test void priorReferencesPrecedeGeneralKnowledgeOrVideoDiscovery() {
         for(String text:List.of("再用更通俗的话解释刚才的概念，只写一句。","刚才的虚构片名是什么？只写片名。",
                 "刚才查的是哪个视频，弹幕一共多少条？只复述上轮数据。","上轮弹幕数是多少？","那前天呢？"))

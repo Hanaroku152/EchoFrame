@@ -218,12 +218,16 @@ public final class BusinessTaskExecutionPolicy implements TaskExecutionPolicy {
         if (context.finalizing() || context.availableTools().isEmpty()) return ModelInstructions.automatic();
         if (context.task() != null && "creator.draft".equals(context.task().specification().type()))
             return ModelInstructions.requireAny();
-        // History and reminders can identify the video, but only this run can supply evidence for the answer.
-        if (context.task() != null && "video.content".equals(context.task().specification().type())
-                && context.memory() != null && (!context.memory().recent().isEmpty()
-                    || context.memory().environment()!=null && context.memory().environment().viewerInput()!=null)
-                && context.observations().stream().allMatch(r -> "read_skill".equals(r.tool())))
-            return ModelInstructions.requireAny();
+        // A tutorial step needs evidence from this video, even on the first turn.
+        if (context.task()!=null && "video.content".equals(context.task().specification().type())
+                && context.observations().stream().allMatch(r -> "read_skill".equals(r.tool()))) {
+            boolean step = com.tianmu.agent.core.ConversationTopics.tutorialStep(context.task().originalQuery());
+            if (step && context.availableTools().stream().anyMatch(t -> "analyze_video_content".equals(t.name())))
+                return ModelInstructions.requireNamed("analyze_video_content","先核对本期视频演示的操作步骤，再根据画面回答。");
+            if (step || context.memory()!=null && (!context.memory().recent().isEmpty()
+                    || context.memory().environment()!=null && context.memory().environment().viewerInput()!=null))
+                return ModelInstructions.requireAny();
+        }
         return ResourceSelection.modelInstructions(context);
     }
 }

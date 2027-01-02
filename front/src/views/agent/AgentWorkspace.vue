@@ -148,20 +148,22 @@
                   @select="item => pickVideo(turn, item)"
                 />
                 <AnswerContent v-if="turn.snapshot?.answer" class="answer-text" :text="displayReportAnswer(turn.runId, presentedAnswer(turn).text)" />
-                <details v-if="turn.snapshot?.answer && presentedAnswer(turn).evidence" class="answer-data-notes">
-                  <summary>查看依据</summary>
-                  <AnswerContent :text="presentedAnswer(turn).evidence" />
-                </details>
                 <slot v-if="companion && turn.runId === activeRunId && turn.snapshot?.status === 'SUCCEEDED'
                       && turn.snapshot.route === 'DIRECT' && turn.snapshot.preparation?.specification?.type === 'companion.goal'"
                   name="goal-draft" :proposal="turn.snapshot.preparation.specification.conditions" :run-id="turn.runId" />
                 <router-link v-if="pages && turn.snapshot?.traceId && ['SUCCEEDED','NEEDS_INPUT'].includes(turn.snapshot.status)" class="replay-link" :to="{path:'/trace',query:{traceId:turn.snapshot.traceId}}">
                   <TraceIcon name="route" :size="15" />查看执行过程 ↗
                 </router-link>
-                <details v-if="!turn.reportPath && answerPresentation(turn.snapshot?.answer).notes.length" class="answer-data-notes">
-                  <summary>{{ companion ? '查看数据说明' : '数据说明' }}</summary>
-                  <div v-for="(note, index) in answerPresentation(turn.snapshot.answer).notes" :key="index">
-                    <span v-if="note.label">{{ note.label }}</span>
+                <details v-if="turn.snapshot?.answer && (presentedAnswer(turn).evidence || presentedAnswer(turn).notes.length)" class="answer-data-notes">
+                  <summary>{{ companion ? '查看依据' : '数据说明' }}</summary>
+                  <AnswerContent v-if="presentedAnswer(turn).evidence" :text="presentedAnswer(turn).evidence" />
+                  <div v-for="(note, index) in presentedAnswer(turn).notes" :key="index">
+                    <span v-if="note.label">{{ companion && sampleSeconds(note).length ? '画面采样位置' : note.label }}</span>
+                    <nav v-if="companion && !pages && sampleSeconds(note).length" class="sample-times" :aria-label="'视频 ' + note.videoId + ' 采样位置'">
+                      <router-link v-for="sec in sampleSeconds(note)" :key="sec" :to="'/video/' + note.videoId + '?t=' + sec">
+                        {{ timestamp(sec * 1000) }}
+                      </router-link>
+                    </nav>
                     <p>{{ note.text }}</p>
                     <time v-if="formatDataUpdatedAt(note.updatedAt)">{{ note.label === '画面分析' ? '画面分析时间' : '数据时间' }}：{{ formatDataUpdatedAt(note.updatedAt) }}</time>
                   </div>
@@ -305,7 +307,7 @@
 </template>
 <script setup>
 /* global defineProps, defineEmits */
-import { mergeTimeline, replyCandidates, findingQuestion, findingAnswer } from '@/agent/delivery-timeline.mjs';
+import { mergeTimeline, replyCandidates, findingQuestion, findingAnswer, sampleSeconds, timestamp } from '@/agent/delivery-timeline.mjs';
 import { mergeMessages, historicalTurns, foldConversationTurns } from '@/agent/session-history.mjs';
 import { extractVideoPicker } from '@/agent/video-picker.mjs';
 import VideoPickerCard from '@/components/agent/VideoPickerCard.vue';
@@ -486,8 +488,9 @@ const conversationTurns = computed(() => foldConversationTurns([
 ], historyMessages.value, selectedVideoMap.value));
 const timeline = computed(() => mergeTimeline(conversationTurns.value, props.deliveries));
 function presentedAnswer(turn) {
-  const { text } = answerPresentation(turn.snapshot.answer);
-  return props.companion ? findingAnswer(turn.message, text) : { text };
+  const { text, notes } = answerPresentation(turn.snapshot.answer);
+  const answer = props.companion ? findingAnswer(turn.message, text, notes.some(note => note.videoId)) : { text };
+  return { ...answer, notes: turn.reportPath ? [] : notes };
 }
 const activeRunId = computed(() => activeTurn.value?.runId);
 const isPaused = turn => turn?.snapshot?.status === 'WAITING_OPERATION' && turn.events?.some(event => event.waitingAuth);
@@ -1637,6 +1640,9 @@ onBeforeUnmount(() => {
 .answer-data-notes { font-size: 11px; color: var(--workbench-muted); margin: 8px 0 14px; }
 .companion .answer-data-notes {font-size:15px!important;max-width:100%;overflow-wrap:anywhere;}
 .companion .answer-data-notes summary {color:#30689a;padding:6px 0;}
+.companion .answer-data-notes div > span, .companion .answer-data-notes time { font-size: 14px; }
+.sample-times { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0; }
+.sample-times a { color: #30689a; text-decoration: underline; text-underline-offset: 3px; }
 .answer-data-notes summary { cursor: pointer; width: fit-content; }
 .answer-data-notes > div { margin-top: 10px; padding: 10px 12px; background: var(--workbench-raised); border: 1px solid var(--workbench-border); border-radius: 8px; line-height: 1.8; }
 .answer-data-notes div > span { font-size: 10px; color: var(--workbench-muted); }

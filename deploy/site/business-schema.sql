@@ -281,3 +281,24 @@ CREATE TABLE IF NOT EXISTS companion_goal (
     created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     INDEX companion_owner (tenant_id,owner_id,created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS companion_grant (
+    watch_id CHAR(36) NOT NULL,
+    grant_id CHAR(36) NOT NULL,
+    version BIGINT NOT NULL DEFAULT 1,
+    consent_version VARCHAR(64) NOT NULL,
+    expires_at DATETIME(6) NOT NULL,
+    revoked BOOLEAN NOT NULL,
+    PRIMARY KEY (watch_id,grant_id),
+    FOREIGN KEY (watch_id) REFERENCES companion_goal(goal_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS companion_objective (
+    objective_id CHAR(36) NOT NULL PRIMARY KEY,
+    watch_id CHAR(36) NOT NULL UNIQUE,
+    objective VARCHAR(500) NOT NULL DEFAULT '',
+    revision BIGINT NOT NULL,
+    state ENUM('ACTIVE','PAUSED','ARCHIVED') NOT NULL,
+    current_grant_id CHAR(36) NOT NULL,
+    FOREIGN KEY (watch_id,current_grant_id) REFERENCES companion_grant(watch_id,grant_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

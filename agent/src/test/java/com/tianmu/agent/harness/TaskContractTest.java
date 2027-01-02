@@ -36,6 +36,20 @@ class TaskContractTest {
         }
         assertEquals("video.content", TaskMeaning.defaults().resolve("请概括视频1001的内容", LocalDate.now()).type());
     }
+    @Test void tutorialStepsUseTheSelectedVideoAndRequireFreshEvidence() {
+        assertFalse(VideoContentTask.requested("下一步做什么？"));
+        assertFalse(VideoContentTask.requested("视频1001上传失败先查哪里？"));
+        var page = new RequestContext("1001");
+        for (String q : List.of("视频1001的环境变量配完了，观众还要做什么？","那一步用什么命令确认？","视频1002的测试失败先查哪里？")) {
+            var text = page.forParsing(q);
+            var spec = TaskMeaning.defaults().resolve(text,LocalDate.now());
+            assertEquals(new TaskConditions.Video(q.contains("1002") ? 1002 : 1001,null,null),spec.typed());
+            var run = prepared(text);
+            var ctx = new ModelContext(text,LocalDate.now(),run.owner,Set.of(),List.of(),
+                    List.of(new ToolDefinition("analyze_video_content","",Map.of())),6,false,"",run.preparedRequest(),run.task());
+            assertEquals("analyze_video_content",new BusinessTaskExecutionPolicy().modelInstructions(ctx).toolName());
+        }
+    }
     @Test void playbackBoundsSurvivePersistedJsonAndRejectInvalidSpecifications() throws Exception {
         for (String range : List.of("第2秒到第6秒", "2到6秒", "00:02到00:06", "第2.000秒至第6.000秒")) {
             var spec = VideoContentTask.parse("分析视频1001 " + range + "的画面");

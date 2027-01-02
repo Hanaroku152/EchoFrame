@@ -2,6 +2,7 @@ package com.tianmu.agent.adapters.storage;
 
 import com.tianmu.agent.adapters.storage.MysqlCompanionSchedule.Goal;
 import com.tianmu.agent.core.FeedbackAnalysis.Source;
+import com.tianmu.agent.feedback.CompanionReminder;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -47,7 +48,7 @@ public final class MysqlCompanionInbox {
         return rows.size()>50 ? new Page(rows.subList(0,50),rows.get(49).cursor()) : new Page(rows,"");
     }
 
-    private record Link(UUID finding, String fingerprint, String signal) {}
+    private record Link(UUID finding, String fingerprint, String signal, String viewer) {}
     private record Last(long seq, int comments, int danmaku, Instant sent, String state) {}
     private static final String SCOPE = " WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND goal_version=? ";
     private final JdbcTemplate db;
@@ -63,7 +64,17 @@ public final class MysqlCompanionInbox {
         this.goal = goal;
         this.reader = reader;
         this.clock = clock;
-        scope = new Object[]{goal.tenant(),goal.user(),goal.id().toString(),goal.version()};
+        scope = new Object[]{goal.tenant(),goal.user(),goal.id().toString(),historyVersion(db,goal)};
+    }
+
+    // Reuse the last legacy partition. New watches always start in partition 1, regardless of grant revision.
+    static long historyVersion(JdbcTemplate db,Goal goal) {
+        long version = db.queryForObject("""
+                SELECT COALESCE(MAX(goal_version),1) FROM agent_companion_todo
+                WHERE tenant_id=? AND owner_user_id=? AND goal_id=?
+                """,Long.class,goal.tenant(),goal.user(),goal.id().toString());
+        if (version>goal.version()) throw new ConcurrentModificationException("Stale goal");
+        return version;
     }
 
     private Object[] key(UUID finding) {
@@ -72,17 +83,18 @@ public final class MysqlCompanionInbox {
 
     private static final class Votes {
         final Set<String> comments = new HashSet<>(), danmaku = new HashSet<>();
-        boolean error, veto;
+        final Set<String> strongComments = new HashSet<>(), strongDanmaku = new HashSet<>();
+        boolean error;
     }
 
     // The two sources use unrelated viewer pseudonyms. Never combine their counts.
     private Map<Long,Link> links(Source source) {
         Map<Long,Link> links = new HashMap<>();
         db.query("""
-                SELECT feedback_id,finding_id,fingerprint,signal_kind FROM agent_companion_evidence
+                SELECT feedback_id,finding_id,fingerprint,signal_kind,viewer_hash FROM agent_companion_evidence
                 WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND video_id=? AND source=?
                 AND finding_id IS NOT NULL AND signal_kind IS NOT NULL
-                """, r -> { links.put(r.getLong(1),new Link(UUID.fromString(r.getString(2)),r.getString(3),r.getString(4))); },
+                """, r -> { links.put(r.getLong(1),new Link(UUID.fromString(r.getString(2)),r.getString(3),r.getString(4),r.getString(5))); },
                 scope[0],scope[1],scope[2],goal.video(),source.name());
         return links;
     }
@@ -98,13 +110,15 @@ public final class MysqlCompanionInbox {
             for (var row : rows) {
                 if (row.id()<=cursor) throw new IllegalArgumentException("Unordered feedback");
                 cursor = row.id();
+                if (!CompanionReminder.substantive(row.text())) continue;
                 audience.add(row.viewer());
                 Link link = links.get(cursor);
-                if (link==null || !row.fingerprint().equals(link.fingerprint())) continue;
+                if (link==null || !row.matches(link.fingerprint(),link.viewer())) continue;
                 var v = votes.computeIfAbsent(link.finding(), ignored -> new Votes());
                 (source==Source.COMMENT ? v.comments : v.danmaku).add(row.viewer());
                 v.error |= "CODE_ERROR".equals(link.signal());
-                v.veto |= "VETO".equals(link.signal());
+                if ("NORMAL".equals(link.signal()) || "CODE_ERROR".equals(link.signal()))
+                    (source==Source.COMMENT ? v.strongComments : v.strongDanmaku).add(row.viewer());
             }
             if (rows.size()<100) return audience.size();
         }
@@ -129,7 +143,6 @@ public final class MysqlCompanionInbox {
             if (!lock()) return result;
             if (!commentLinks.equals(links(Source.COMMENT)) || !danmakuLinks.equals(links(Source.DANMAKU)))
                 throw new ConcurrentModificationException("Evidence changed during inbox refresh");
-            if (goal.version()>1) restoreDecisions();
             Map<UUID,Response> responses = new HashMap<>();
             Map<UUID,String> notes = new HashMap<>();
             db.query("SELECT finding_id,response,change_note FROM agent_companion_todo"+SCOPE,
@@ -144,9 +157,10 @@ public final class MysqlCompanionInbox {
             titles.forEach((id,title) -> {
                 var v = votes.get(id);
                 int c = v==null ? 0 : v.comments.size(), d = v==null ? 0 : v.danmaku.size();
-                boolean fromComments = c>=3 && c*10L>=comments;
-                boolean fromDanmaku = d>=3 && d*10L>=danmaku;
-                boolean verify = !fromComments && !fromDanmaku;
+                var fromComments = new CompanionReminder(c,v==null ? 0 : v.strongComments.size(),comments);
+                var fromDanmaku = new CompanionReminder(d,v==null ? 0 : v.strongDanmaku.size(),danmaku);
+                boolean existing = responses.containsKey(id);
+                boolean verify = !fromComments.todo(existing) && !fromDanmaku.todo(existing);
                 if (v==null || verify && !v.error) {
                     if (responses.containsKey(id)) cancel(id);
                     if (responses.get(id)==Response.DONE && notes.get(id)!=null)
@@ -157,8 +171,8 @@ public final class MysqlCompanionInbox {
                     db.update("INSERT INTO agent_companion_todo(tenant_id,owner_user_id,goal_id,goal_version,finding_id) VALUES(?,?,?,?,?)",key(id));
                 Response response = responses.getOrDefault(id,Response.OPEN);
                 long unread = 0;
-                if (response!=Response.OPEN || verify || v.veto) cancel(id);
-                else unread = deliver(id,c,d,fromComments,fromDanmaku);
+                if (response!=Response.OPEN || !(fromComments.qualifies() || fromDanmaku.qualifies())) cancel(id);
+                else unread = deliver(id,fromComments,fromDanmaku);
                 result.put(id,new Item(title,c,d,verify,response,unread,notes.get(id)));
             });
             reader.verify();
@@ -166,31 +180,19 @@ public final class MysqlCompanionInbox {
         });
     }
 
-    // Goal IDs bind one immutable video. Copy decisions under the scan lock, never leases or evidence.
-    private void restoreDecisions() {
-        db.update("""
-                INSERT INTO agent_companion_todo(tenant_id,owner_user_id,goal_id,goal_version,finding_id,response,change_note)
-                SELECT tenant_id,owner_user_id,goal_id,?,finding_id,response,change_note FROM (
-                    SELECT t.*, ROW_NUMBER() OVER (PARTITION BY finding_id ORDER BY goal_version DESC) AS rn
-                    FROM agent_companion_todo t
-                    WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND goal_version<=?
-                ) latest WHERE rn=1 AND goal_version<?
-                """,goal.version(),goal.tenant(),goal.user(),goal.id().toString(),goal.version(),goal.version());
-    }
-
     private void cancel(UUID id) {
         db.update("UPDATE agent_companion_delivery SET state='CANCELLED'"+SCOPE+
                 "AND finding_id=? AND state IN ('DEFERRED','UNREAD')",key(id));
     }
 
-    private long deliver(UUID id,int c,int d,boolean comments,boolean danmaku) {
+    private long deliver(UUID id,CompanionReminder comments,CompanionReminder danmaku) {
         var history = db.query("SELECT sequence_no,comments,danmaku,sent_at,state FROM agent_companion_delivery"+
                 SCOPE+"AND finding_id=? ORDER BY sequence_no DESC",
                 (r,i) -> new Last(r.getLong(1),r.getInt(2),r.getInt(3),r.getObject(4,LocalDateTime.class)==null ?
                         null : r.getObject(4,LocalDateTime.class).toInstant(ZoneOffset.UTC),r.getString(5)),key(id));
         Last latest = history.isEmpty() ? null : history.get(0);
         Last prior = history.stream().filter(h -> h.sent()!=null).findFirst().orElse(null);
-        if (prior==null && goal.version()>1) {
+        if (prior==null && (long)scope[3]>1) {
             // Keep the reminder threshold across pauses without accepting old acknowledgement IDs.
             prior = db.query("""
                     SELECT comments,danmaku,sent_at FROM agent_companion_delivery
@@ -200,14 +202,13 @@ public final class MysqlCompanionInbox {
                     key(id)).stream().findFirst().orElse(null);
         }
         boolean waiting = latest!=null && latest.state().equals("DEFERRED");
-        if (prior!=null && !(comments && c>=prior.comments()+2 || danmaku && d>=prior.danmaku()+2)) {
+        if (prior!=null && !(comments.grew(prior.comments()) || danmaku.grew(prior.danmaku()))) {
             if (waiting) db.update("UPDATE agent_companion_delivery SET state='CANCELLED'"+SCOPE+
                     "AND finding_id=? AND state='DEFERRED'",key(id));
             return prior.state().equals("UNREAD") ? prior.seq() : 0;
         }
         Instant now = clock.instant();
-        int hour = now.atOffset(ZoneOffset.ofHours(8)).getHour();
-        boolean defer = hour<8 || hour>=22 || prior!=null && now.isBefore(prior.sent().plus(Duration.ofDays(1)));
+        boolean defer = CompanionReminder.defer(now,prior==null ? null : prior.sent());
         long unread = prior!=null && prior.state().equals("UNREAD") ? prior.seq() : 0;
         if (waiting && defer) return unread;
         long seq = latest==null ? 1 : latest.seq()+1;
@@ -215,7 +216,7 @@ public final class MysqlCompanionInbox {
         db.update("""
                 INSERT INTO agent_companion_delivery(tenant_id,owner_user_id,goal_id,goal_version,finding_id,
                     sequence_no,comments,danmaku,state,sent_at) VALUES(?,?,?,?,?,?,?,?,?,?)
-                """,scope[0],scope[1],scope[2],scope[3],id.toString(),seq,c,d,defer?"DEFERRED":"UNREAD",
+                """,scope[0],scope[1],scope[2],scope[3],id.toString(),seq,comments.strong(),danmaku.strong(),defer?"DEFERRED":"UNREAD",
                 defer?null:LocalDateTime.ofInstant(now,ZoneOffset.UTC));
         return defer ? unread : seq;
     }

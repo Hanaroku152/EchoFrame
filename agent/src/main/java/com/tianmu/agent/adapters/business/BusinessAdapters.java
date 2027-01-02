@@ -111,7 +111,9 @@ final class RemoteBusinessAdapter implements com.tianmu.agent.video.content.Cont
                 || !scope.tenantId().equals(draft.tenantId())) throw new AgentException("FORBIDDEN", "Draft owner mismatch");
         JsonNode response = request("POST", "/internal/agent/creator-publications"+suffix, credentials.token(scope.authorizationRef()),
                 Map.of("videoId",draft.videoId(),"kind",draft.kind(),"items",draft.items()),null);
-        return response.path("published").asBoolean(false);
+        var receipt = response.path("published");
+        if (!receipt.isBoolean()) throw new AgentException("PUBLICATION_UNAVAILABLE", "发送结果尚未确认。");
+        return receipt.booleanValue();
     }
     RemoteBusinessAdapter(BusinessProperties config, ObjectMapper json, ObjectProvider<ResourceScopeStore> repositories) {
         this.config = config; this.json = json.copy().enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION);

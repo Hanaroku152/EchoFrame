@@ -54,7 +54,16 @@ public final class AgentTypes {
         }
         public ToolCall { arguments = ImmutablePayload.map(arguments);assistantText=assistantText==null?"":assistantText;if(assistantText.length()>8000 || reasoningContent!=null && reasoningContent.length()>131072)throw new IllegalArgumentException("Assistant tool text exceeds limit"); }
     }
-    public record AnswerNote(String label, String text, Instant updatedAt, String timezone) {}
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+    public record AnswerNote(String label, String text, Instant updatedAt, String timezone,
+                             String videoId, List<Long> sampledAtMs) {
+        public AnswerNote(String label, String text, Instant updatedAt, String timezone) {
+            this(label, text, updatedAt, timezone, null, List.of());
+        }
+        public AnswerNote {
+            sampledAtMs = sampledAtMs == null ? List.of() : List.copyOf(sampledAtMs);
+        }
+    }
     public record Answer(String text, List<String> evidenceIds, List<AnswerNote> dataNotes,
                          @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
                          boolean userOnlyText) {

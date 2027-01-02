@@ -47,7 +47,9 @@ class AnswerDataNotesTest {
             var notes = run.snapshot().answer().dataNotes();
             assertEquals(1, notes.size());
             assertEquals("画面分析", notes.get(0).label());
-            assertTrue(notes.get(0).text().contains("2.0–6.0 秒"));
+            assertEquals("1001", notes.get(0).videoId());
+            assertEquals(List.of(2500L, 3500L), notes.get(0).sampledAtMs());
+            assertTrue(notes.get(0).text().contains("00:02–00:06"));
             assertTrue(notes.get(0).text().contains("仅采样2帧"));
             assertTrue(notes.get(0).text().contains("本次仅依据画面，未分析音频"));
             assertEquals(asOf, notes.get(0).updatedAt());

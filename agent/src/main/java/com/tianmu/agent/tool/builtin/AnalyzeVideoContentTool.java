@@ -11,7 +11,7 @@ import java.util.Map;
 import java.util.Comparator;
 import java.util.stream.Collectors;
 import com.tianmu.agent.core.VideoContent;
-import java.util.Locale;
+import static com.tianmu.agent.core.VideoContent.playbackTime;
 
 @Component
 public final class AnalyzeVideoContentTool implements AgentTool {
@@ -96,11 +96,4 @@ public final class AnalyzeVideoContentTool implements AgentTool {
                 evidenceId, new Answer(answer, List.of(evidenceId)));
     }
 
-    static String playbackTime(long milliseconds) {
-        if(milliseconds<0)throw new IllegalArgumentException("Invalid playback time");
-        long seconds=milliseconds/1000, hours=seconds/3600, minutes=seconds/60%60, remaining=seconds%60;
-        String time=hours>0?String.format(Locale.ROOT,"%d:%02d:%02d",hours,minutes,remaining)
-                :String.format(Locale.ROOT,"%02d:%02d",minutes,remaining);
-        return milliseconds%1000==0?time:time+String.format(Locale.ROOT,".%03d",milliseconds%1000);
-    }
 }

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mergeTimeline, replyCandidates, findingQuestion, findingAnswer } from '../src/agent/delivery-timeline.mjs'
+import { mergeTimeline, replyCandidates, findingQuestion, findingAnswer, sampleSeconds } from '../src/agent/delivery-timeline.mjs'
 
 test('deliveries merge across overlapping pages without becoming runs or changing turn order', () => {
   const turn = { runId: 'run', snapshot: { createdAt: '2027-01-02T02:00:00Z' } }
@@ -31,6 +31,9 @@ test('only generated finding tasks collapse clearly separated evidence', () => {
   const text = '可能需要重启终端。\n**依据：**\n02:05 附近'
   assert.deepEqual(findingAnswer(question, text), { text:'可能需要重启终端。', evidence:'02:05 附近' })
   assert.deepEqual(findingAnswer('我的问题', text), { text })
+  assert.deepEqual(findingAnswer('我的问题', text, true), findingAnswer(question, text))
+  assert.deepEqual(sampleSeconds({videoId:'123', sampledAtMs:[0,125000,125999,-1,null,'4000']}), [0,125])
+  assert.deepEqual(sampleSeconds({videoId:'../', sampledAtMs:[0]}), [])
   assert.deepEqual(findingAnswer(question, '没有足够证据'), { text:'没有足够证据' })
   assert.equal(findingQuestion('为视频123生成智能评论草稿'), '为视频123生成智能评论草稿')
 })

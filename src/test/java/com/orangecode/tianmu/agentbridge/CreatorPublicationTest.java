@@ -69,6 +69,22 @@ class CreatorPublicationTest {
         assertThrows(BridgeException.class,()->service.published(owner,batch));
         verifyNoInteractions(comments,bullets);
     }
+    @Test void missingItemCannotMaskAConflictingOrPartialReceipt() {
+        var service = service();
+        var first = new CreatorPublication.Item("123","first",null);
+        var second = new CreatorPublication.Item("456","second",null);
+        var batch = new CreatorPublication.Batch("1001","COMMENT",List.of(first,second));
+        assertFalse(service.published(owner,batch));
+        assertEquals("INVALID_DRAFT",assertThrows(BridgeException.class,
+                ()->service.published(owner,comment("0123","first"))).code());
+        when(db.queryForList(startsWith("SELECT content"),eq(456L),eq(1001L),eq(881L)))
+                .thenReturn(List.of(Map.of("content","different")),List.of(Map.of("content","second")));
+        assertEquals("DRAFT_CONFLICT",assertThrows(BridgeException.class,()->service.published(owner,batch)).code());
+        assertEquals("DRAFT_CONFLICT",assertThrows(BridgeException.class,()->service.published(owner,batch)).code());
+        var reversed = new CreatorPublication.Batch("1001","COMMENT",List.of(second,first));
+        assertEquals("DRAFT_CONFLICT",assertThrows(BridgeException.class,()->service.published(owner,reversed)).code());
+        verifyNoInteractions(comments,bullets);
+    }
     @Test void wholeBatchRollsBackWhenLaterItemIsInvalid() throws Exception {
         var target = service();
         DataSource source = mock(DataSource.class); Connection connection = mock(Connection.class);

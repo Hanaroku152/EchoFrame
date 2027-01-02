@@ -107,8 +107,6 @@ public class DeliveryService implements com.tianmu.agent.runtime.spi.ResponseDel
                     && (answer==null || answer.evidenceIds().stream().noneMatch(run.execution()::hasReport)))
                 throw new AgentException("REPORT_REQUIRED", "No persisted report artifact exists for the delivered evidence");
             if (reason == StopReason.FINALIZED_ANSWER) answer = new Answer("【轮次已达上限，仅基于已获取证据收尾】\n" + answer.text(), answer.evidenceIds());
-            String nudge = quickChatReportNudge(run, answer, emptyFeedback, !emptyMaterials.isEmpty(), userOnly, reason);
-            if (!nudge.isEmpty()) answer = new Answer(answer.text() + nudge, answer.evidenceIds());
             String boundary = com.tianmu.agent.preparation.AnalysisSourceSelection.mixedBoundaryNotice(run.message);
             if (!boundary.isEmpty() && answer != null && answer.text() != null && !answer.text().contains(boundary))
                 answer = new Answer(boundary + "\n\n" + answer.text(), answer.evidenceIds());
@@ -152,29 +150,6 @@ public class DeliveryService implements com.tianmu.agent.runtime.spi.ResponseDel
             return answer;
         });
     }
-    static final String QUICK_CHAT_REPORT_NUDGE =
-            "\n\n如果需要完整报告，回复「帮我生成报告」就行。";
-
-    private static String quickChatReportNudge(RunState run, Answer answer, boolean emptyFeedback,
-                                               boolean emptyMaterials, boolean userOnly, StopReason reason) {
-        if (userOnly || emptyFeedback || emptyMaterials || reason == StopReason.FINALIZED_ANSWER) return "";
-        if (run.task() == null || run.task().specification() == null) return "";
-        var spec = run.task().specification();
-        if (!Set.of("audience.report", "comments.analysis", "danmaku.overview").contains(spec.type())) return "";
-        var reading = spec.reading();
-        if (reading == null || reading.reportRequired()) return "";
-        if (com.tianmu.agent.preparation.AnalysisSourceSelection.explicitlyDeclinesReport(run.message)
-                || com.tianmu.agent.preparation.AnalysisSourceSelection.explicitlyDeclinesReport(run.query())) {
-            return "";
-        }
-        if (answer == null || answer.text() == null || answer.text().isBlank()) return "";
-        if (answer.evidenceIds().stream().anyMatch(run.execution()::hasReport)) return "";
-        String text = answer.text();
-        if (text.contains("帮你生成报告") || text.contains("帮我生成报告") || text.contains("整理成报告")) return "";
-        if (text.length() + QUICK_CHAT_REPORT_NUDGE.length() > 8000) return "";
-        return QUICK_CHAT_REPORT_NUDGE;
-    }
-
     private void validateAnswer(Answer answer, RunState run) {
         boolean conversation = run.task() != null && "conversation".equals(run.task().specification().type());
         if (answer == null || answer.text() == null || answer.text().isBlank() || answer.text().length() > 8000

@@ -16,6 +16,16 @@ class ShadowTest(unittest.TestCase):
         self.assertEqual({1: "verify_only"}, todos)
         self.assertEqual(["silent"] * 3, actions)
 
+    def test_todo_and_delivery_use_separate_evidence(self):
+        todos, actions = replay([
+            sample(comment=[8, 300]), sample(comment=[3, 100]),
+            sample(comment=[11, 30, 0]), sample(comment=[11, 30, 10]),
+            sample(2, comment=[15, 30, 11]), sample(2, comment=[15, 30, 12])])
+        self.assertEqual({1: "candidate"}, todos)
+        self.assertEqual(["silent"] * 3 + ["would_notify", "silent", "would_notify"], actions)
+        with self.assertRaises(ValueError):
+            replay([sample(comment=[3, 10, 4])])
+
     def test_retry_and_cooldown_update_one_todo(self):
         first = sample()
         todos, actions = replay([first, first, sample(comment=[4, 30]), sample(comment=[5, 30]),
@@ -42,6 +52,7 @@ class ShadowTest(unittest.TestCase):
         rows = [sample(), sample(finding=2), sample(2, comment=[5, 30])]
         labels = [dict(finding=1, result="week2"), dict(finding=2, result="unanswered")]
         result = trial(rows, dict(cost_micros=42000, labels=labels))
+        self.assertEqual("unverified", result["recommendation"])
         self.assertEqual([0, 1], result["weekly_adopted"])
         self.assertEqual(42000, result["cost_per_adoption_micros"])
         self.assertEqual(1, result["outcomes"]["unanswered"])
@@ -50,3 +61,36 @@ class ShadowTest(unittest.TestCase):
         for invalid in (labels[:1], labels * 2, labels + [dict(finding=3, result="week1")]):
             with self.assertRaises(ValueError):
                 trial(rows, dict(cost_micros=0, labels=invalid))
+
+    def test_two_week_recommendations_are_aggregate_only(self):
+        rows = [sample(at=f"2020-01-{i:02}T10:00:00+08:00", finding=i) for i in range(1, 11)]
+        window = dict(start="2020-01-01T00:00:00+08:00", end="2020-01-15T00:00:00+08:00",
+                      consented=True, silent=True, fabricated=False, unauthorized=False)
+
+        def evaluate(results, **changes):
+            labels = [dict(finding=i, result=r) for i, r in enumerate(results, 1)]
+            return trial(rows[:len(labels)], dict(window=dict(window, **changes), labels=labels, cost_micros=84000))
+
+        valid = ["week1"] + ["declined"] * 6 + ["week2", "inaccurate", "unsupported"]
+        result = evaluate(valid)
+        self.assertEqual("manual_review", result["recommendation"])
+        self.assertEqual(0.8, result["supported_rate"])
+        self.assertEqual([1, 1], result["weekly_adopted"])
+        self.assertEqual(42000, result["cost_per_adoption_micros"])
+        self.assertNotIn("finding", str(result))
+        self.assertNotIn("2020", str(result))
+        for change in (dict(silent=False), dict(consented=False), dict(unauthorized=True), dict(fabricated=True)):
+            self.assertEqual("stop", evaluate(valid, **change)["recommendation"])
+        self.assertEqual("incomplete", evaluate(valid, end="2020-01-14T00:00:00+08:00")["recommendation"])
+        self.assertEqual("insufficient", evaluate(valid[:-1])["recommendation"])
+        self.assertEqual("insufficient", evaluate(["unanswered"] * 10)["recommendation"])
+        self.assertEqual("revisit_116", evaluate(["declined"] * 7 + ["unsupported"] * 3)["recommendation"])
+        self.assertEqual("interview", evaluate(["declined"] * 10)["recommendation"])
+        self.assertEqual("inconsistent_adoption", evaluate(["week2"] * 10)["recommendation"])
+        self.assertIsNone(evaluate([])["supported_rate"])
+        with self.assertRaises(ValueError):
+            evaluate(["week1"] * 10)
+        with self.assertRaises(ValueError):
+            evaluate(valid, start="2020-01-02T00:00:00+08:00")
+        with self.assertRaises(ValueError):
+            evaluate(valid, silent="yes")

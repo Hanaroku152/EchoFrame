@@ -93,7 +93,7 @@ class Stage7bQuickChatNudgeTest {
     }
 
     @Test
-    void deliveryServiceAppendsQuickChatNudgeOnlyWhenAllFiveConditionsHold() {
+    void deliveryPreservesQuickAnswersWithoutAddingReportOffers() {
         var tracer = OpenTelemetry.noop().getTracer("test");
         var hooks = new HookDispatcher(List.of(), tracer);
         var transforms = new TransformDispatcher(List.of(), tracer, new ObjectMapper().findAndRegisterModules());
@@ -102,16 +102,14 @@ class Stage7bQuickChatNudgeTest {
             var scope = new AccessScope("t", "u", Set.of(10010L), "", Set.of(10010L));
             var meaning = TaskMeaning.defaults();
 
-            // 1. Positive case: quick chat comment analysis with real feedback evidence -> appends nudge
+            // 1. Quick chat with feedback evidence keeps the original answer
             String qQuick = "视频10010 从2026-11-01到2026-11-09 评论区到底有没有人吐槽不放咸蛋黄不行？翻两三条最赞原话告诉我大概情况就行。";
             var quickSpec = meaning.resolve("分析视频10010 从2026-11-01到2026-11-09 的评论，不用生成报告", BUSINESS_DATE, FIXED_AT);
             var run1 = bindSpecRun(scope, qQuick, quickSpec);
             var ev1 = registerFeedbackEvidence(run1, scope, 10010L, false);
             delivery.answer(run1, new Answer("有几位观众提到不放咸蛋黄味道差很多，建议按原方做。", List.of(ev1.id())), delivery.reserve(run1), StopReason.ANSWER);
             var ans1 = run1.snapshot().answer();
-            assertTrue(ans1.text().contains("如果需要完整报告"));
-            assertEquals(ans1.text().indexOf("帮我生成报告"), ans1.text().lastIndexOf("帮我生成报告"));
-            assertTrue(ans1.text().endsWith(DeliveryService.QUICK_CHAT_REPORT_NUDGE));
+            assertEquals("有几位观众提到不放咸蛋黄味道差很多，建议按原方做。", ans1.text());
 
             // 2. O089 explicit decline ("不用出大网页") -> NEVER appends nudge
             String qDecline = "视频10010 从2026-11-01到2026-11-09 不用出大网页，直接聊天框里用几句话告诉我大家主要讨论什么就行。";
@@ -136,7 +134,7 @@ class Stage7bQuickChatNudgeTest {
             var ev4 = registerFeedbackEvidence(run4, scope, 10010L, false);
             delivery.answer(run4, new Answer("有几位吐槽咸蛋黄，如需我可以帮你生成报告。", List.of(ev4.id())), delivery.reserve(run4), StopReason.ANSWER);
             var ans4 = run4.snapshot().answer();
-            assertFalse(ans4.text().endsWith(DeliveryService.QUICK_CHAT_REPORT_NUDGE));
+            assertEquals("有几位吐槽咸蛋黄，如需我可以帮你生成报告。", ans4.text());
 
             // 5. Wrong task type (video.content) -> NEVER appends nudge
             var videoSpec = meaning.resolve("视频10010讲了什么", BUSINESS_DATE, FIXED_AT);

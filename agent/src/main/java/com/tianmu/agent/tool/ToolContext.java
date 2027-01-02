@@ -15,6 +15,7 @@ public interface ToolContext {
     LocalDate businessDate();
     void checkpoint();
     default Map<String,Object> history(long before,int limit,String query) { throw new com.tianmu.agent.core.AgentException("HISTORY_UNAVAILABLE","History unavailable"); }
+    default boolean hasViewerInput() { return false; }
     default void checkCreatorDraft(long videoId, String kind) { throw new com.tianmu.agent.core.AgentException("TOOL_CAPABILITY_DENIED", "Creator draft unavailable"); }
     Skill activateSkill(String name);
     default List<Map<String, Object>> skillResources(String name) { return List.of(); }

@@ -12,15 +12,18 @@ def require(condition):
         raise ValueError("invalid snapshot")
 
 
-def eligible(pair):
-    require(isinstance(pair, list) and len(pair) == 2)
-    people, total = pair
-    require(type(people) is int and type(total) is int and 0 <= people <= total)
-    return people if people >= 3 and people * 10 >= total else 0
+def eligibility(pair, existing):
+    require(isinstance(pair, list) and len(pair) in (2, 3))
+    people, total = pair[:2]
+    strong = pair[2] if len(pair) == 3 else people
+    require(all(type(n) is int for n in pair) and 0 <= strong <= people <= total)
+    todo = people >= 3 and (existing or people >= 5 or people * 10 >= total)
+    return todo, strong if strong >= 3 and strong * 10 >= total else 0, strong
 
 
 def replay(rows):
     todos, pending, previous = {}, set(), {}
+    admitted = set()
     decisions = []
     last = None
     for line, row in enumerate(rows, 1):
@@ -35,21 +38,24 @@ def replay(rows):
             at = datetime.fromisoformat(row["at"])
             require(at.tzinfo is not None and (last is None or at >= last))
             last = at = at.astimezone(LOCAL)
-            counts = (eligible(row["comment"]), eligible(row["danmaku"]))
+            entries, counts, strong = zip(*(eligibility(row[source], key in admitted)
+                                            for source in ("comment", "danmaku")))
         except (TypeError, ValueError, OverflowError):
             raise ValueError(f"invalid snapshot at line {line}") from None
 
         # Viewer pseudonyms are source-specific. Never add the two populations.
         valid = row["authorized"] and row["verified"]
-        if valid and any(counts):
+        if valid and any(entries):
             todos[key] = "candidate"
         elif valid and row["code_error"] and (row["comment"][0] or row["danmaku"][0]):
             todos[key] = "verify_only"
         else:
             todos.pop(key, None)
 
+        if key in todos:
+            admitted.add(key)
         prior = previous.get(key)
-        changed = not prior or any(n >= old + 2 for n, old in zip(counts, prior[1]))
+        changed = any(counts) if not prior else any(n >= old + 2 for n, old in zip(counts, prior[1]))
         if todos.get(key) != "candidate" or row["muted"] or row["veto"] or not changed:
             action = "cancel" if key in pending else "silent"
             pending.discard(key)
@@ -59,20 +65,51 @@ def replay(rows):
         else:
             action = "would_notify"
             pending.discard(key)
-            previous[key] = (at, (row["comment"][0], row["danmaku"][0]))
+            previous[key] = (at, strong)
         decisions.append(action)
     return todos, decisions
 
 
+def recommendation(window, rows, first_seen, labels, supported, unanswered, adopted):
+    require(isinstance(window, dict) and window.keys() == {
+        "start", "end", "consented", "silent", "fabricated", "unauthorized"})
+    for flag in ("consented", "silent", "fabricated", "unauthorized"):
+        require(type(window[flag]) is bool)
+    if not window["consented"] or not window["silent"] or window["fabricated"] or window["unauthorized"]:
+        return "stop"
+    require(isinstance(window["start"], str) and isinstance(window["end"], str))
+    start, end = (datetime.fromisoformat(window[key]) for key in ("start", "end"))
+    require(start.tzinfo and end.tzinfo and start < end <= datetime.now(timezone.utc))
+    require(all(start <= datetime.fromisoformat(row["at"]) < end for row in rows))
+    if end - start < timedelta(days=14):
+        return "incomplete"
+    require(end - start == timedelta(days=14))
+    for label in labels:
+        if label["result"] == "week1":
+            require(first_seen[label["finding"]] < start + timedelta(days=7))
+    count = len(first_seen)
+    if count < 10 or unanswered * 2 > count:
+        return "insufficient"
+    if supported * 5 < count * 4:
+        return "revisit_116"
+    if not sum(adopted):
+        return "interview"
+    return "manual_review" if all(adopted) else "inconsistent_adoption"
+
+
 def trial(rows, review):
     _, actions = replay(rows)
-    candidates = {row["finding"] for row, action in zip(rows, actions) if action == "would_notify"}
-    require(isinstance(review, dict) and review.keys() == {"cost_micros", "labels"})
+    candidates = {}
+    for row, action in zip(rows, actions):
+        if action == "would_notify":
+            candidates.setdefault(row["finding"], datetime.fromisoformat(row["at"]))
+    require(isinstance(review, dict) and set(review) in (
+        {"cost_micros", "labels"}, {"cost_micros", "labels", "window"}))
     cost, labels = review["cost_micros"], review["labels"]
     require(type(cost) is int and cost >= 0 and isinstance(labels, list))
     outcomes = Counter()
     adopted = [0, 0]
-    remaining = candidates.copy()
+    remaining = set(candidates)
     for label in labels:
         require(isinstance(label, dict) and label.keys() == {"finding", "result"})
         key, result = label["finding"], label["result"]
@@ -83,7 +120,13 @@ def trial(rows, review):
         if result in ("week1", "week2"):
             adopted[int(result[-1]) - 1] += 1
     require(not remaining)
+    supported = sum(adopted) + outcomes["declined"]
+    decision = "unverified"
+    if "window" in review:
+        decision = recommendation(review["window"], rows, candidates, labels, supported, outcomes["unanswered"], adopted)
     return dict(candidates=len(candidates), outcomes=outcomes, weekly_adopted=adopted,
+                supported=supported, supported_rate=supported / len(candidates) if candidates else None,
+                recommendation=decision,
                 cost_micros=cost, cost_per_adoption_micros=cost / sum(adopted) if sum(adopted) else None)
 
 

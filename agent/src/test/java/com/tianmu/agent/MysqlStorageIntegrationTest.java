@@ -1,6 +1,9 @@
 package com.tianmu.agent;
 
 import com.tianmu.agent.adapters.storage.*;
+import com.tianmu.agent.interaction.CreatorDraft;
+import com.tianmu.agent.interaction.CreatorPublicationPort;
+import com.tianmu.agent.interaction.CreatorPublicationService;
 import com.tianmu.agent.feedback.FeedbackReview;
 import com.tianmu.agent.feedback.CompanionClassifier;
 import com.tianmu.agent.core.*;
@@ -110,7 +113,10 @@ class MysqlStorageIntegrationTest {
         var rows = java.util.stream.LongStream.rangeClosed(1,201)
                 .mapToObj(i -> new MysqlCompanionChecks.Row(i,"fixture"+i,null,null,"viewer"+i)).toList();
         var before = new MysqlCompanionFollowup.Sample("1001",now-100*hour,now+48*hour,rows.subList(0,200));
-        var after = new MysqlCompanionFollowup.Sample("1002",now-2*hour,now+48*hour,rows.subList(0,20));
+        var noisy = new ArrayList<>(rows.subList(0,20));
+        noisy.add(0,new MysqlCompanionChecks.Row(400,"哈哈哈",null,null,"laugh"));
+        noisy.add(new MysqlCompanionChecks.Row(401,"66666",null,null,"spam"));
+        var after = new MysqlCompanionFollowup.Sample("1002",now-2*hour,now+48*hour,noisy);
         when(reader.read(goal,comment,0,0)).thenReturn(before);
         when(reader.read(next,comment,0,0)).thenReturn(after);
         when(reader.read(goal,comment,hour,1)).thenReturn(before);
@@ -128,6 +134,11 @@ class MysqlStorageIntegrationTest {
         for (int i=0;i<2;i++) service.schedule(goal,id,next,comment,effective,1,now);
         assertThrows(AgentException.class,()->service.schedule(goal,id,next,comment,effective,2,now));
         assertEquals("WAITING",service.states(goal).get(id));
+        var renewed = new MysqlCompanionSchedule.Goal(goal.id(),2,goal.video(),goal.tenant(),goal.user());
+        assertEquals("PREVIOUS",service.states(goal,Map.of(next.id(),2L)).get(id));
+        assertEquals("PREVIOUS",service.result(goal,id,Map.of(next.id(),2L)).orElseThrow().state());
+        assertEquals("PREVIOUS",service.states(renewed).get(id));
+        assertEquals("PREVIOUS",service.result(renewed,id).orElseThrow().state());
         assertEquals(now,service.result(goal,id).orElseThrow().dueMs());
         service.poll(now-1,model,control);
         String scan = " WHERE goal_id=?";
@@ -145,21 +156,30 @@ class MysqlStorageIntegrationTest {
         assertNull(db.queryForObject("SELECT running FROM agent_companion_scan WHERE goal_id=?",String.class,goal.id().toString()));
         assertEquals("UP",result.trend());
         var resumed = new MysqlCompanionSchedule.Goal(goal.id(),3,goal.video(),goal.tenant(),goal.user());
-        assertEquals("PREVIOUS",service.states(resumed).get(id));
-        assertTrue(service.result(resumed,id).isEmpty());
+        assertEquals("READY",service.states(resumed).get(id));
+        when(reader.read(resumed,comment,hour,1)).thenReturn(before);
+        assertEquals("UP",service.result(resumed,id).orElseThrow().trend());
+        verify(reader).read(resumed,comment,hour,1);
         assertEquals(20,result.before().people());
         assertEquals(200,result.before().total());
         assertEquals(5,result.after().people());
         assertEquals(20,result.after().total());
         assertEquals("fixture1",result.after().evidence().get(0).text());
+        assertEquals("followup-v3",db.queryForObject("SELECT prompt_version FROM agent_companion_followup WHERE finding_id=?",String.class,id.toString()));
+        db.update("UPDATE agent_companion_followup SET prompt_version='unknown' WHERE finding_id=?",id.toString());
+        assertEquals("CHANGED",service.result(goal,id).orElseThrow().state());
+        db.update("UPDATE agent_companion_followup SET prompt_version='followup-v2' WHERE finding_id=?",id.toString());
+        when(reader.read(next,comment,hour,1)).thenReturn(new MysqlCompanionFollowup.Sample("1002",after.publishedMs(),after.expiresMs(),rows.subList(0,20)));
+        assertEquals("UP",service.result(goal,id).orElseThrow().trend());
         assertTrue(service.result(next,id).isEmpty());
         when(reader.read(next,comment,hour,1)).thenReturn(new MysqlCompanionFollowup.Sample("1002",after.publishedMs(),after.expiresMs(),rows.subList(1,20)));
         assertEquals("CHANGED",service.result(goal,id).orElseThrow().state());
         verify(model,times(1)).infer(anyString(),anyMap(),any());
         var small = new ArrayList<>(rows.subList(0,19));
         small.add(small.get(0));
+        small.add(new MysqlCompanionChecks.Row(402,"😂",null,null,"emoji"));
         when(reader.read(next,comment,hour,1)).thenReturn(new MysqlCompanionFollowup.Sample("1002",after.publishedMs(),after.expiresMs(),small));
-        for (int i=0;i<4;i++) {
+        for (int i=0;i<5;i++) {
             var other = UUID.randomUUID();
             db.update("INSERT INTO agent_companion_finding(tenant_id,owner_user_id,goal_id,finding_id,title) VALUES(?,?,?,?,?)",
                     goal.tenant(),goal.user(),goal.id().toString(),other.toString(),"issue");
@@ -168,10 +188,12 @@ class MysqlStorageIntegrationTest {
             service.schedule(goal,other,next,comment,effective,1,now);
             if (i==1) doReturn(mapper.readTree("{\"matches\":\"1\"}")).when(model).infer(any(),any(),any());
             if (i==2) when(reader.read(goal,comment,hour,1)).thenReturn(new MysqlCompanionFollowup.Sample("1001",before.publishedMs(),before.expiresMs(),rows));
+            if (i==4) when(reader.read(goal,comment,hour,1)).thenReturn(new MysqlCompanionFollowup.Sample(
+                    "1001",before.publishedMs(),before.expiresMs(),List.of(noisy.get(0))));
             if (i==1) assertThrows(IllegalArgumentException.class,()->service.poll(now,model,control));
             else service.poll(i==3 ? now+25*hour : now,model,control);
             var actual = service.result(goal,other).orElseThrow();
-            assertEquals(List.of("READY","FAILED","LIMIT","EXPIRED").get(i),actual.state());
+            assertEquals(List.of("READY","FAILED","LIMIT","EXPIRED","EMPTY").get(i),actual.state());
             if (i==0) {
                 assertEquals(19,actual.after().total());
                 assertEquals("SMALL",actual.trend());
@@ -187,6 +209,15 @@ class MysqlStorageIntegrationTest {
         service.poll(now+25*hour,model,control);
         assertEquals("EXPIRED",service.states(goal).get(id));
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_companion_followup WHERE finding_id=?",Integer.class,id.toString()));
+        when(reader.read(renewed,comment,0,0)).thenReturn(before);
+        service.schedule(renewed,id,next,comment,effective,1,now);
+        assertEquals("WAITING",service.states(renewed).get(id));
+        when(reader.read(renewed,comment,hour,1)).thenThrow(new IllegalStateException());
+        assertThrows(IllegalStateException.class,()->service.poll(now,model,control));
+        assertEquals("PREVIOUS",service.states(renewed).get(id));
+        service.schedule(renewed,id,next,comment,effective,1,now);
+        service.poll(now+25*hour,model,control);
+        assertEquals("EXPIRED",service.states(renewed).get(id));
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_companion_followup WHERE finding_id=? AND started_ms IS NOT NULL",Integer.class,id.toString()));
     }
 
@@ -196,6 +227,9 @@ class MysqlStorageIntegrationTest {
         var topic = create("来源专题").sessionId;
         var key = UUID.randomUUID();
         UUID goal = new MysqlCompanionOrigins(source).reserve(owner,key,1001,topic);
+        UUID next = UUID.randomUUID();
+        long now = System.currentTimeMillis(), hour = 3_600_000L;
+        var expires = new java.util.concurrent.atomic.AtomicReference<Object>("invalid");
         var requests = new java.util.concurrent.atomic.AtomicInteger();
         var available = new java.util.concurrent.atomic.AtomicBoolean();
         var offline = new java.util.concurrent.atomic.AtomicBoolean();
@@ -203,12 +237,29 @@ class MysqlStorageIntegrationTest {
         server.createContext("/api/", exchange -> {
             boolean page = exchange.getRequestURI().getPath().equals("/api/internal/agent/companion/page");
             var headers = exchange.getRequestHeaders();
-            boolean ok = page ? service.equals(headers.getFirst("X-Companion-Token")) && headers.getFirst("Authorization")==null
+            boolean snapshot = exchange.getRequestURI().getPath().equals("/api/internal/agent/companion/snapshot");
+            boolean window = exchange.getRequestURI().getPath().equals("/api/internal/agent/companion/window");
+            boolean ok = page || snapshot || window ? service.equals(headers.getFirst("X-Companion-Token")) && headers.getFirst("Authorization")==null
                     : "Bearer creator".equals(headers.getFirst("Authorization")) && headers.getFirst("X-Companion-Token")==null;
             if (exchange.getRequestURI().getPath().equals("/api/creator/companion/"+goal+"/create")) {
                 var grant = mapper.readTree(exchange.getRequestBody());
-                ok &= grant.path("video").asLong()==1001 && grant.path("consent").asBoolean() && grant.size()==2;
+                ok &= grant.path("video").asLong()==1001 && grant.path("consent").asBoolean() && "audio".equals(grant.path("objective").asText());
                 var body = mapper.writeValueAsBytes(goal);
+                exchange.sendResponseHeaders(ok ? 200 : 403,body.length);
+                try (var out = exchange.getResponseBody()) { out.write(body); }
+                return;
+            }
+            if (snapshot) {
+                var body = mapper.writeValueAsBytes(Map.of("objective","audio","objectiveId",goal,"grantId",key,"grantVersion",1));
+                exchange.sendResponseHeaders(ok ? 200 : 403,body.length);
+                try (var out = exchange.getResponseBody()) { out.write(body); }
+                return;
+            }
+            if (window) {
+                var id = mapper.readTree(exchange.getRequestBody()).path("id").asText();
+                boolean original = id.equals(goal.toString());
+                var body = mapper.writeValueAsBytes(Map.of("video",original ? "1001" : "1002","rows",List.of(),
+                        "publishedMs",original ? Long.toString(now-50*hour) : now-hour, "expiresMs",expires.get()));
                 exchange.sendResponseHeaders(ok ? 200 : 403,body.length);
                 try (var out = exchange.getResponseBody()) { out.write(body); }
                 return;
@@ -225,7 +276,8 @@ class MysqlStorageIntegrationTest {
                 return;
             }
             byte[] body = mapper.writeValueAsBytes(sample ? List.of(new MysqlCompanionChecks.Row(1,"low volume",null,null,"a".repeat(64)))
-                    : page ? List.of() : List.of(Map.of("id",goal,"version",1,"video","1001","state","ACTIVE")));
+                    : page ? List.of() : List.of(Map.of("id",goal,"version",1,"video","1001","state","ACTIVE"),
+                    Map.of("id",next,"version",1,"video","1002","state","ACTIVE")));
             exchange.sendResponseHeaders(ok ? 200 : 403,body.length);
             try(var out = exchange.getResponseBody()) { out.write(body); }
         });
@@ -242,7 +294,7 @@ class MysqlStorageIntegrationTest {
             var runs = mock(RunService.class);
             var app = new com.tianmu.agent.application.CompanionCheckService(identity,source,business,provider,client,mapper,service,runs);
             var api = new com.tianmu.agent.api.CompanionCheckController(app);
-            var input = new com.tianmu.agent.application.CompanionCheckService.Create(1001,true,topic);
+            var input = new com.tianmu.agent.application.CompanionCheckService.Create(1001,true,topic,"audio");
             assertEquals(goal,api.create(key,input,"Bearer creator"));
             assertEquals(goal,api.create(key,input,"Bearer creator"));
             assertThrows(AgentException.class,()->api.check(UUID.randomUUID(),1,UUID.randomUUID(),"Bearer creator"));
@@ -269,13 +321,28 @@ class MysqlStorageIntegrationTest {
                     {"groups":[{"title":"volume","signal":"CODE_ERROR","prior":null,"ids":[1]}],"skip":[]}
                     """);
             when(client.completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any()))
-                    .thenAnswer(c -> { queue.set(scheduled,false); return answer; }).thenReturn(answer);
+                    .thenAnswer(c -> { queue.set(scheduled,false); return answer; })
+                    .thenAnswer(c -> {
+                        db.update("UPDATE agent_companion_event SET available_at=UTC_TIMESTAMP(6) WHERE goal_id=?",goal.toString());
+                        var replacement = new MysqlCompanionSchedule(source).claim().orElseThrow();
+                        queue.retry(replacement,true);
+                        return answer;
+                    }).thenReturn(answer);
+            when(client.messages(anyString(),anyMap(),any())).thenAnswer(c -> {
+                Map<String,?> payload = c.getArgument(1);
+                assertEquals("audio",payload.get("objective"));
+                assertFalse(payload.containsKey("grantId"));
+                return List.of();
+            });
             offline.set(true);
             clearInvocations(identity);
             assertThrows(ConcurrentModificationException.class,()->app.poll(new CancellationToken()));
             var ledger = new MysqlCompanionLedger(source,owner,goal);
             assertTrue(ledger.findings().isEmpty());
             queue.set(scheduled,true);
+            assertThrows(ConcurrentModificationException.class,()->app.poll(new CancellationToken()));
+            assertTrue(ledger.findings().isEmpty());
+            assertEquals(1,db.update("UPDATE agent_companion_event SET available_at=UTC_TIMESTAMP(6) WHERE goal_id=? AND lease_id IS NULL",goal.toString()));
             assertThrows(AgentException.class,()->app.poll(new CancellationToken()));
             assertFalse(failRefresh.get());
             assertEquals(1,ledger.findings().size());
@@ -284,7 +351,9 @@ class MysqlStorageIntegrationTest {
             assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_companion_todo WHERE goal_id=?",Integer.class,goal.toString()));
             assertTrue(queue.claim().isEmpty());
             app.poll(new CancellationToken());
-            verify(client,times(2)).completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any());
+            assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM agent_companion_batch WHERE goal_id=?",Integer.class,goal.toString()));
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_companion_batch WHERE goal_id=? AND committed",Integer.class,goal.toString()));
+            verify(client,times(3)).completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any());
             verifyNoInteractions(identity,runs);
             offline.set(false);
             available.set(true);
@@ -295,7 +364,13 @@ class MysqlStorageIntegrationTest {
             when(identity.forCreate(eq("creator"),eq(run.message),isNull(),any(),eq(topic))).thenReturn(owner);
             when(runs.create(eq(run.message),eq(owner),eq(topic),eq("finding:"+request),isNull(),
                     argThat(ctx -> ctx.viewerInput().quotes().equals(List.of("评论：low volume"))),isNull())).thenReturn(run);
-            assertEquals(run.id,api.handle(goal,finding,1,action,request,null,"Bearer creator").get("runId"));
+            for (int attempt=0;attempt<2;attempt++)
+                assertEquals(run.id,api.handle(goal,finding,1,action,request,null,"Bearer creator").get("runId"));
+            assertEquals(run.id.toString(),db.queryForObject("SELECT run_id FROM agent_companion_action WHERE finding_id=? AND request_id=?",
+                    String.class,finding.toString(),request.toString()));
+            var actions = new com.tianmu.agent.adapters.storage.MysqlCompanionActions(source);
+            var original = new MysqlCompanionSchedule.Goal(goal,1,1001,owner.tenantId(),owner.userId());
+            assertThrows(AgentException.class,()->actions.reserve(original,finding,"CHECK",request,null,topic));
             db.update("""
                     INSERT INTO agent_companion_delivery(tenant_id,owner_user_id,goal_id,goal_version,finding_id,
                         sequence_no,comments,danmaku,state,sent_at) VALUES(?,?,?,1,?,77,1,0,'READ',UTC_TIMESTAMP())
@@ -314,10 +389,21 @@ class MysqlStorageIntegrationTest {
             assertEquals(follow.id,api.handle(goal,finding,1,check,UUID.randomUUID(),reply,"Bearer creator").get("runId"));
             api.note(goal,finding,1,"Bearer creator",new com.tianmu.agent.api.CompanionCheckController.Note("fix audio"));
             assertTrue(mapper.valueToTree(api.inbox(goal,1,"Bearer creator")).toString().contains("fix audio"));
+            var plan = new com.tianmu.agent.application.CompanionCheckService.Plan(next,1,
+                    com.tianmu.agent.core.FeedbackAnalysis.Source.COMMENT,now-2*hour,24);
+            for (Object value : List.of("invalid",1.5,"9223372036854775808")) {
+                expires.set(value);
+                var failure = assertThrows(AgentException.class,()->app.followup(goal,1,finding,"Bearer creator",plan));
+                assertEquals("BUSINESS_UNAVAILABLE",failure.code());
+            }
+            expires.set(Long.toString(now+72*hour));
+            var review = (MysqlCompanionFollowup.Result)app.followup(goal,1,finding,"Bearer creator",plan);
+            assertEquals("WAITING",review.state());
+            assertEquals(now+23*hour,review.dueMs());
             api.respond(goal,finding,1,"OPEN",0,"Bearer creator");
             available.set(false);
             assertThrows(AgentException.class,()->api.handle(goal,finding,1,action,request,null,"Bearer creator"));
-            verify(runs,times(2)).create(any(),any(),any(),any(),any(),any(),any());
+            verify(runs,times(3)).create(any(),any(),any(),any(),any(),any(),any());
             var stopped = new CancellationToken();
             stopped.cancel(StopReason.SHUTDOWN);
             assertThrows(AgentException.class,()->app.poll(stopped));
@@ -325,6 +411,80 @@ class MysqlStorageIntegrationTest {
             db.update("DELETE FROM agent_companion_timer WHERE goal_id=?",goal.toString());
             server.stop(0);
         }
+    }
+
+    @Test void skippedFeedbackRejoinsFreshEvidenceWithBoundedRetries() throws Exception {
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var model = mock(CompanionClassifier.Model.class);
+        var id = UUID.randomUUID();
+        var checks = new MysqlCompanionChecks(source,owner,id,1001,reader);
+        var control = new CallControl(Instant.now().plusSeconds(60),new CancellationToken());
+        var rows = new ArrayList<MysqlCompanionChecks.Row>();
+        when(reader.page(FeedbackAnalysis.Source.DANMAKU,0)).thenReturn(rows);
+        when(model.name()).thenReturn("fixture");
+        when(model.infer(anyString(),anyMap(),any())).thenAnswer(call -> {
+            Map<String,?> input = call.getArgument(1);
+            int n = ((List<?>)input.get("items")).size();
+            if (rows.size()==5) {
+                assertEquals(4,n);
+                return mapper.readTree("""
+                        {"groups":[{"title":"audio","signal":"NORMAL","prior":null,"ids":[1,2,3,4]}],"skip":[]}
+                        """);
+            }
+            return mapper.readTree("{\"groups\":[],\"skip\":" + java.util.stream.IntStream.rangeClosed(1,n).boxed().toList() + "}");
+        });
+        Runnable scan = () -> checks.run(UUID.randomUUID(),1,model,control);
+        rows.add(new MysqlCompanionChecks.Row(1,"哈哈哈",null,1000L,"%064x".formatted(1)));
+        scan.run();
+        verifyNoInteractions(model);
+        for (int i=2;i<=4;i++) rows.add(new MysqlCompanionChecks.Row(i,"听不清",null,40000L,"%064x".formatted(i)));
+        scan.run();
+        scan.run();
+        verify(model).infer(anyString(),anyMap(),any());
+        rows.add(new MysqlCompanionChecks.Row(5,"声音小",null,42000L,"%064x".formatted(5)));
+        scan.run();
+        assertEquals(1,checks.findings().size());
+        assertEquals(4,db.queryForObject("SELECT COUNT(DISTINCT viewer_hash) FROM agent_companion_evidence WHERE goal_id=? AND finding_id IS NOT NULL",Integer.class,id.toString()));
+        for (int i=6;i<=9;i++) {
+            rows.add(new MysqlCompanionChecks.Row(i,"待定",null,50000L,"%064x".formatted(i)));
+            scan.run();
+        }
+        String attempts = "SELECT skip_count FROM agent_companion_evidence WHERE goal_id=? AND feedback_id=6";
+        assertEquals(3,db.queryForObject(attempts,Integer.class,id.toString()));
+        db.update("UPDATE agent_companion_evidence SET skip_version='old' WHERE goal_id=? AND feedback_id=6",id.toString());
+        rows.add(new MysqlCompanionChecks.Row(10,"新增",null,50000L,"%064x".formatted(10)));
+        scan.run();
+        assertEquals(1,db.queryForObject(attempts,Integer.class,id.toString()));
+    }
+
+    @Test void companionWeakVotesCannotTriggerOrSuppressIndependentEvidence() throws Exception {
+        var id = UUID.randomUUID();
+        var goal = new MysqlCompanionSchedule.Goal(id,1,1001,owner.tenantId(),owner.userId());
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var model = mock(CompanionClassifier.Model.class);
+        var checks = new MysqlCompanionChecks(source,owner,id,1001,reader);
+        var control = new CallControl(Instant.now().plusSeconds(60),new CancellationToken());
+        var comment = FeedbackAnalysis.Source.COMMENT;
+        var rows = java.util.stream.LongStream.rangeClosed(1,11)
+                .mapToObj(n -> new MysqlCompanionChecks.Row(n,"feedback"+n,null,null,"%064x".formatted(n))).toList();
+        when(reader.page(comment,0)).thenReturn(rows);
+        when(model.name()).thenReturn("fixture");
+        when(model.infer(anyString(),anyMap(),any())).thenReturn(mapper.readTree("""
+                {"groups":[{"title":"audio","prior":null,"signal":"VETO","ids":[1,2,3,4,5,6,7,8,9,10,11]}],"skip":[]}
+                """));
+        checks.run(UUID.randomUUID(),1,model,control);
+        var finding = checks.findings().keySet().iterator().next();
+        var clock = Clock.fixed(Instant.parse("2027-01-02T01:00:00Z"),ZoneOffset.UTC);
+        var inbox = new MysqlCompanionInbox(source,goal,reader,clock);
+        assertEquals(0,inbox.refresh().get(finding).unread());
+        db.update("UPDATE agent_companion_evidence SET signal_kind='NORMAL' WHERE goal_id=? AND feedback_id>1",id.toString());
+        assertTrue(inbox.refresh().get(finding).unread()>0);
+        assertEquals(1,inbox.refresh().get(finding).unread());
+        assertEquals(10,db.queryForObject("SELECT comments FROM agent_companion_delivery WHERE goal_id=?",Integer.class,id.toString()));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_companion_todo WHERE goal_id=?",Integer.class,id.toString()));
+        when(reader.page(comment,0)).thenReturn(rows.subList(0,3));
+        assertEquals(0,inbox.refresh().get(finding).unread());
+        assertTrue(inbox.deliveries("").deliveries().isEmpty());
     }
 
     @Test void companionInboxRechecksLiveEvidenceAndDeduplicatesDeliveries() throws Exception {
@@ -418,7 +578,8 @@ class MysqlStorageIntegrationTest {
         assertEquals(MysqlCompanionInbox.Response.DONE,after.get(other).response());
         resumed.respond(audio,MysqlCompanionInbox.Response.OPEN,0);
         assertEquals(MysqlCompanionInbox.Response.OPEN,resumed.refresh().get(audio).response());
-        assertEquals(MysqlCompanionInbox.Response.MUTED,inbox.refresh().get(audio).response());
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_companion_todo WHERE goal_id=? AND finding_id=?",
+                Integer.class,id.toString(),audio.toString()));
         when(reader.page(comment,0)).thenReturn(rows.subList(1,8));
         assertFalse(inbox.refresh().containsKey(audio));
         doThrow(new SecurityException()).when(reader).verify();
@@ -484,6 +645,64 @@ class MysqlStorageIntegrationTest {
         assertEquals("DONE",checks.activity().get(0).outcome());
     }
 
+    @Test void companionDuplicateRequestReconcilesExpiredRunWithoutReplayingIt() {
+        var goal = UUID.randomUUID();
+        var request = UUID.randomUUID();
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var model = mock(CompanionClassifier.Model.class);
+        var checks = new MysqlCompanionChecks(source,owner,goal,1001,reader);
+        var control = new CallControl(Instant.now().plusSeconds(60),new CancellationToken());
+        var db = new JdbcTemplate(source);
+        checks.run(request,1,model,control);
+        db.update("UPDATE agent_companion_scan SET running=?,deadline=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE goal_id=?",
+                request.toString(),goal.toString());
+        db.update("UPDATE agent_companion_check SET outcome='RUNNING' WHERE goal_id=?",goal.toString());
+        checks.run(request,1,model,control);
+        assertEquals("FAILED",checks.activity().get(0).outcome());
+        assertEquals(1,checks.activity().size());
+        verify(reader,times(2)).page(any(),anyLong());
+        verifyNoInteractions(model);
+    }
+
+    @Test void companionSweepResumesAndRepairsLateOrDeletedFeedback() throws Exception {
+        var goal = UUID.randomUUID();
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var model = mock(CompanionClassifier.Model.class);
+        var checks = new MysqlCompanionChecks(source,owner,goal,1001,reader);
+        var control = new CallControl(Instant.now().plusSeconds(60),new CancellationToken());
+        var comment = FeedbackAnalysis.Source.COMMENT;
+        var bullet = FeedbackAnalysis.Source.DANMAKU;
+        var page = java.util.stream.LongStream.rangeClosed(2,101)
+                .mapToObj(n -> new MysqlCompanionChecks.Row(n," ",null,null,"a".repeat(64))).toList();
+        var late = new MysqlCompanionChecks.Row(1,"quiet",null,null,"b".repeat(64));
+        when(reader.page(comment,0)).thenReturn(page).thenReturn(List.of(late));
+        when(reader.page(bullet,0)).thenThrow(new IllegalStateException()).thenReturn(List.of());
+        assertThrows(IllegalStateException.class,()->checks.run(UUID.randomUUID(),1,model,control));
+        var partial = checks.activity().get(0);
+        assertEquals("FAILED",partial.outcome());
+        assertEquals("101",partial.commentThrough());
+        assertNull(partial.danmakuThrough());
+        when(reader.page(comment,101)).thenReturn(List.of(late));
+        assertThrows(IllegalArgumentException.class,()->checks.run(UUID.randomUUID(),1,model,control));
+        assertNull(checks.activity().get(0).commentThrough());
+        when(reader.page(comment,101)).thenReturn(List.of());
+        checks.run(UUID.randomUUID(),1,model,control);
+        verify(reader,times(2)).page(comment,101);
+        assertEquals("0",checks.activity().get(0).commentThrough());
+        verifyNoInteractions(model);
+        when(model.name()).thenReturn("fixture");
+        when(model.infer(anyString(),anyMap(),any())).thenReturn(mapper.readTree("""
+                {"groups":[{"title":"audio","signal":"NORMAL","prior":null,"ids":[1]}],"skip":[]}
+                """));
+        checks.run(UUID.randomUUID(),1,model,control);
+        assertEquals(1,checks.findings().size());
+        checks.run(UUID.randomUUID(),1,model,control);
+        when(reader.page(comment,0)).thenReturn(List.of());
+        checks.run(UUID.randomUUID(),1,model,control);
+        assertTrue(checks.findings().isEmpty());
+        verify(model,times(1)).infer(anyString(),anyMap(),any());
+    }
+
     @Test void companionClassificationIsAtomicAndReversible() throws Exception {
         var goal = UUID.randomUUID();
         var ledger = new MysqlCompanionLedger(source, owner, goal);
@@ -541,6 +760,47 @@ class MysqlStorageIntegrationTest {
             db.update("DELETE FROM agent_companion_evidence WHERE goal_id=?", goal.toString());
             db.update("DELETE FROM agent_companion_finding WHERE goal_id=?", goal.toString());
             db.update("DELETE FROM agent_companion_batch WHERE goal_id=?", goal.toString());
+        }
+    }
+
+    @Test void companionCommittedRefreshSurvivesPauseButNotReplacement() {
+        var db = new JdbcTemplate(source);
+        var queue = new MysqlCompanionSchedule(source);
+        var goal = new MysqlCompanionSchedule.Goal(UUID.randomUUID(),1,1001,owner.tenantId(),owner.userId());
+        String id = goal.id().toString();
+        try {
+            queue.set(goal,true);
+            var tx = new org.springframework.transaction.support.TransactionTemplate(
+                    new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
+            assertThrows(IllegalStateException.class,()->tx.executeWithoutResult(status -> {
+                queue.enqueue();
+                throw new IllegalStateException("stop before enqueue commit");
+            }));
+            assertTrue(queue.claim().isEmpty());
+            queue.enqueue();
+            var first = queue.claim().orElseThrow();
+            queue.requireRefresh(first);
+            for (int crash=0;crash<4;crash++) {
+                db.update("UPDATE agent_companion_event SET available_at=UTC_TIMESTAMP(6) WHERE goal_id=?",id);
+                var next = new MysqlCompanionSchedule(source).claim();
+                if (crash<3) assertTrue(next.orElseThrow().refreshPending());
+                else assertTrue(next.isEmpty());
+            }
+            assertEquals(MysqlCompanionSchedule.State.PAUSED,queue.state(goal));
+            assertThrows(ConcurrentModificationException.class,()->queue.requireRefresh(first));
+            queue.set(goal,true);
+            queue.enqueue();
+            var resumed = queue.claim().orElseThrow();
+            assertTrue(resumed.refreshPending());
+            assertNotEquals(first.request(),resumed.request());
+            queue.retry(resumed,true);
+            assertEquals(0,db.queryForObject("SELECT failures FROM agent_companion_timer WHERE goal_id=?",Integer.class,id));
+            var revised = new MysqlCompanionSchedule.Goal(goal.id(),2,1001,owner.tenantId(),owner.userId());
+            queue.set(revised,true);
+            queue.enqueue();
+            assertFalse(queue.claim().orElseThrow().refreshPending());
+        } finally {
+            db.update("DELETE FROM agent_companion_timer WHERE goal_id=?",id);
         }
     }
 
@@ -627,6 +887,74 @@ class MysqlStorageIntegrationTest {
             assertEquals(bullets,checks.activity().get(0).pending());
         }
         verify(model,times(3)).infer(anyString(),anyMap(),any());
+    }
+
+    @Test void companionCopiedTitleStillCountsDistinctViewers() throws Exception {
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var checks = new MysqlCompanionChecks(source,owner,UUID.randomUUID(),1001,reader);
+        when(reader.page(FeedbackAnalysis.Source.DANMAKU,0)).thenReturn(List.of(
+                new MysqlCompanionChecks.Row(1,"声音太小",null,1000L,"a".repeat(64)),
+                new MysqlCompanionChecks.Row(2,"听不清",null,2000L,"b".repeat(64)),
+                new MysqlCompanionChecks.Row(3,"人声大点",null,3000L,"c".repeat(64))));
+        var model = mock(CompanionClassifier.Model.class);
+        when(model.name()).thenReturn("fixture");
+        when(model.infer(anyString(),anyMap(),any())).thenReturn(mapper.readTree("""
+                {"groups":[{"title":"声音太小","signal":"NORMAL","prior":null,"ids":[1,2,3]}],"skip":[]}
+                """));
+        checks.run(UUID.randomUUID(),1,model,new CallControl(Instant.now().plusSeconds(60),new CancellationToken()));
+        var findings = checks.findings();
+        assertEquals(1,findings.size());
+        var id = findings.keySet().iterator().next();
+        assertEquals("观众反馈音频清晰度问题",findings.get(id));
+        // Legacy fingerprints included the viewer hash. Rekeying must not reset a classified row.
+        db.update("""
+                UPDATE agent_companion_evidence SET fingerprint=SHA2(CONCAT('4:声音太小0:4:100064:',viewer_hash),256)
+                WHERE finding_id=? AND feedback_id=1
+                """,id.toString());
+        when(reader.page(FeedbackAnalysis.Source.DANMAKU,0)).thenReturn(List.of(
+                new MysqlCompanionChecks.Row(1,"声音太小",null,1000L,"d".repeat(64)),
+                new MysqlCompanionChecks.Row(2,"听不清",null,2000L,"e".repeat(64)),
+                new MysqlCompanionChecks.Row(3,"人声大点",null,3000L,"f".repeat(64))));
+        checks.run(UUID.randomUUID(),1,model,new CallControl(Instant.now().plusSeconds(60),new CancellationToken()));
+        verify(model,times(1)).infer(anyString(),anyMap(),any());
+        assertEquals(findings,checks.findings());
+        assertEquals(3,db.queryForObject("SELECT COUNT(DISTINCT viewer_hash) FROM agent_companion_evidence WHERE finding_id=?",
+                Integer.class,id.toString()));
+    }
+
+    @Test void companionRejectedRowsAreIsolatedAcrossRestarts() throws Exception {
+        var goal = UUID.randomUUID();
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var model = mock(CompanionClassifier.Model.class);
+        var control = new CallControl(Instant.now().plusSeconds(60),new CancellationToken());
+        var checks = new MysqlCompanionChecks(source,owner,goal,1001,reader);
+        var rows = new ArrayList<MysqlCompanionChecks.Row>();
+        rows.add(new MysqlCompanionChecks.Row(1,"bad",null,null,"a".repeat(64)));
+        rows.add(new MysqlCompanionChecks.Row(2,"good",null,null,"b".repeat(64)));
+        when(reader.page(FeedbackAnalysis.Source.COMMENT,0)).thenReturn(rows);
+        when(model.name()).thenReturn("fixture");
+        var seen = new ArrayList<String>();
+        when(model.infer(anyString(),anyMap(),any())).thenAnswer(call -> {
+            Map<String,?> input = call.getArgument(1);
+            var texts = mapper.valueToTree(input.get("items")).findValuesAsText("text");
+            seen.add(String.join(",",texts));
+            if (texts.contains("bad")) return mapper.readTree("{\"groups\":[],\"skip\":[99]}");
+            return mapper.readTree("""
+                    {"groups":[{"title":"issue","signal":"NORMAL","prior":null,"ids":[1]}],"skip":[]}
+                    """);
+        });
+        assertThrows(CompanionClassifier.InvalidBatch.class,()->checks.run(UUID.randomUUID(),1,model,control));
+        var resumed = new MysqlCompanionChecks(source,owner,goal,1001,reader);
+        rows.add(new MysqlCompanionChecks.Row(3,"fresh",null,null,"c".repeat(64)));
+        resumed.run(UUID.randomUUID(),1,model,control);
+        assertThrows(CompanionClassifier.InvalidBatch.class,()->resumed.run(UUID.randomUUID(),1,model,control));
+        resumed.run(UUID.randomUUID(),1,model,control);
+        resumed.run(UUID.randomUUID(),1,model,control);
+        assertEquals(List.of("bad,good","fresh","bad","good"),seen);
+        assertEquals(2,resumed.findings().size());
+        rows.set(0,new MysqlCompanionChecks.Row(1,"edited",null,null,"a".repeat(64)));
+        resumed.run(UUID.randomUUID(),1,model,control);
+        assertEquals("edited",seen.get(4));
     }
 
     @Test void companionBackgroundReservesLastDailyCallAndSharesManualAdmission() throws Exception {
@@ -1174,6 +1502,59 @@ class MysqlStorageIntegrationTest {
         assertEquals(2L,db.queryForObject("SELECT turn_seq FROM agent_conversation_focus WHERE tenant_id=? AND session_id=?",Long.class,owner.tenantId(),run.sessionId.toString()));
         faq(next);
     }
+    @Test void creatorConfirmationHasOneWriterAcrossRestartAndLostResponse() throws Exception {
+        var run = create("creator confirmation");
+        var actions = new MysqlCompanionActions(source);
+        var goal = new MysqlCompanionSchedule.Goal(UUID.randomUUID(),1,1001,owner.tenantId(),owner.userId());
+        var request = UUID.randomUUID();
+        var finding = UUID.randomUUID();
+        actions.reserve(goal,finding,"COMMENT",request,null,run.sessionId);
+        assertTrue(actions.recent(goal,finding).isEmpty());
+        actions.link(goal,request,run.id);
+        assertTrue(actions.recent(goal,UUID.randomUUID()).isEmpty());
+        assertTrue(actions.recent(new MysqlCompanionSchedule.Goal(goal.id(),1,1001,goal.tenant(),"other"),finding).isEmpty());
+        var store = new MysqlCreatorDraftStore(source,mapper);
+        var draft = new CreatorDraft(run.id,owner.tenantId(),owner.userId(),"1001","COMMENT","DRAFT",
+                List.of(new CreatorDraft.Item("123","draft",null)));
+        store.create(draft);
+        assertEquals("DRAFT",actions.recent(goal,finding).get(0).draftState());
+        var edited = List.of(new CreatorDraft.Item("123","confirmed",null));
+        var frozen = draft.with("PUBLISHING",edited);
+        var port = mock(CreatorPublicationPort.class);
+        var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory();
+        beans.addBean("port",port);
+        var provider = beans.getBeanProvider(CreatorPublicationPort.class);
+        var first = new CreatorPublicationService(store,provider);
+        var second = new CreatorPublicationService(new MysqlCreatorDraftStore(source,mapper),provider);
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        doAnswer(call -> {
+            started.countDown();
+            assertTrue(release.await(10,java.util.concurrent.TimeUnit.SECONDS));
+            throw new AgentException("BUSINESS_TIMEOUT","lost response");
+        }).when(port).publish(frozen,owner);
+        var writer = java.util.concurrent.CompletableFuture.runAsync(() ->
+                assertThrows(AgentException.class,()->first.confirm(run.id,"1001",0L,edited,owner)));
+        try {
+            assertTrue(started.await(10,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(frozen,second.confirm(run.id,"1001",0L,edited,owner));
+        } finally { release.countDown(); }
+        writer.get();
+        assertEquals(frozen,second.status(run.id,owner));
+        assertEquals("PUBLISHING",actions.recent(goal,finding).get(0).draftState());
+        assertThrows(AgentException.class,()->second.confirm(run.id,"1001",0L,draft.items(),owner));
+        when(port.published(frozen,owner)).thenReturn(true);
+        assertEquals("PUBLISHED",second.status(run.id,owner).state());
+        assertEquals("PUBLISHED",first.confirm(run.id,"1001",0L,edited,owner).state());
+        verify(port,times(1)).publish(any(),any());
+        var renewed = new MysqlCompanionSchedule.Goal(goal.id(),2,1001,goal.tenant(),goal.user());
+        assertEquals(1,actions.recent(renewed,finding).size());
+        assertEquals("PUBLISHED",actions.recent(renewed,finding).get(0).draftState());
+        faq(run);
+        repository.deleteSession(run.sessionId,owner);
+        assertTrue(actions.recent(goal,finding).isEmpty());
+    }
+
     @Test void creatorDraftCasSurvivesReloadAndSessionDeletionRemovesIt() {
         var run = create("creator draft");
         var store = new MysqlCreatorDraftStore(source,mapper);

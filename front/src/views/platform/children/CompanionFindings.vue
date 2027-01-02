@@ -2,7 +2,8 @@
   <section class="feed" :aria-busy="busy || working" :inert="busy || working || undefined">
     <p v-if="error" role="alert">{{ error }} <button @click="load()" :disabled="busy">刷新</button></p>
     <button v-if="!activity && collapsed" class="summary" @click="collapsed = false">
-      查看发现 · {{ pending.length }} 条待处理 <span v-if="ready.length"> · 有新回访</span> ›
+      <span v-if="busy || incomplete">{{ headline }}</span>
+      <span v-else>查看发现 · {{ pending.length }} 条待处理</span> <span v-if="ready.length"> · 有新回访</span> ›
     </button>
     <template v-else-if="!activity">
     <div class="bar">
@@ -18,7 +19,7 @@
     <article v-for="{ id, item, goal, data, key } in visible" :key="key" :class="{ lead: key === first?.key }">
       <div class="line">
         <span class="meta"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13a4 4 0 0 1-4 4h-6l-6 4V7a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4zM8 8h8m-8 4h5"/></svg><b v-if="item.unread">新提醒</b><b v-else-if="item.verifyOnly && item.response === 'OPEN'">待核实</b>
-          <b v-else-if="item.response !== 'OPEN'">{{ responses[item.response] }}</b>{{ goal.title }}</span>
+          <b v-else-if="item.response && item.response !== 'OPEN'">{{ responses[item.response] }}</b>{{ goal.title }}</span>
         <details v-if="item.response && !busy" class="options">
           <summary :aria-label="item.title + ' 的更多操作'">•••</summary>
           <div>
@@ -32,9 +33,10 @@
         </details>
       </div>
       <button class="finding" :aria-expanded="opened === key" @click="expand(goal,id,key,item)">{{ item.title }}</button>
-      <p v-if="opened === key && (item.comments || item.danmaku)" class="counts">
-        <span v-if="item.comments">{{ item.comments }} 位评论观众</span>
-        <span v-if="item.danmaku">{{ item.danmaku }} 位弹幕观众</span>
+      <p v-if="key === (opened || first?.key) && (counts?.comments || counts?.danmaku)" class="counts">
+        <span v-if="counts.incomplete">本次核实</span>
+        <span v-if="counts.comments">{{ counts.comments }} 位评论观众</span>
+        <span v-if="counts.danmaku">{{ counts.danmaku }} 位弹幕观众</span>
       </p>
       <template v-if="!opened && key === first?.key && preview">
         <blockquote>
@@ -55,10 +57,16 @@
           <p v-if="detailError" role="alert">原话暂时无法核对，请重新展开。</p>
           <p v-else-if="!detail">正在核对原话…</p>
           <template v-else>
+            <details v-if="detail.actions?.length" class="history">
+              <summary>最近处理 · {{ actionLabel(detail.actions[0]) }}</summary>
+              <router-link v-for="entry in detail.actions" :key="entry.runId"
+                :to="{ name: 'Companion', query: { runId: entry.runId, videoId: goal.video } }">
+                {{ actionLabel(entry) }} · 查看对话
+              </router-link>
+            </details>
             <p v-if="detail.incomplete">只显示本次核实的依据，最多 12 条。已删除或变更的内容不计入。</p>
             <p v-if="!detail.quotes.length">原依据已失效，请重新检查。</p>
             <template v-else>
-              <p>本次核实 · 评论 {{ detail.comments }} 人 · 弹幕 {{ detail.danmaku }} 人</p>
               <blockquote v-for="(quote,i) in detail.quotes" :key="i">
                 <router-link v-if="quote.playbackMs != null" :to="'/video/' + goal.video + '?t=' + Math.floor(quote.playbackMs/1000)">
                   {{ timestamp(quote.playbackMs) }} 附近
@@ -113,6 +121,9 @@
         <time>{{ localTime(item.started) }}</time>
         <strong>{{ labels[item.outcome] }}</strong>
         <span v-if="!['FAILED','RUNNING'].includes(item.outcome)">看过 {{ item.scanned }} 条反馈</span>
+        <span v-if="item.commentThrough != null || item.danmakuThrough != null">
+          评论{{ coverage(item.commentThrough) }} · 弹幕{{ coverage(item.danmakuThrough) }}
+        </span>
       </li>
     </ol>
     </div>
@@ -120,11 +131,18 @@
 </template>
 
 <script setup>
+import { timestamp } from '@/agent/delivery-timeline.mjs'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CompanionFollowup from './CompanionFollowup.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { companionCheck, companionGoals, companionInbox, handleFinding } from '@/api/agent'
 
+function actionLabel({ action, status, draftState }) {
+  const kind = { CHECK: '查证', COMMENT: '作者评论', DANMAKU: '作者弹幕' }[action]
+  const draft = { DRAFT: '草稿待确认', PUBLISHING: '发送结果待核对', PUBLISHED: '已发送' }[draftState]
+  const result = { SUCCEEDED: action === 'CHECK' ? '已完成' : '未生成草稿', NEEDS_INPUT: '待补充', FAILED: '未完成', CANCELLED: '已取消', WAITING_OPERATION: '待确认' }[status]
+  return kind + ' · ' + (draft || result || '进行中')
+}
 const labels = { AUTO_LIMIT: '自动检查额度已用完，仍可手动检查', FAILED: '检查失败，请重试', RUNNING: '正在检查', MORE: '还有反馈待核对', DEFERRED: '今天的检查次数已用完，明天继续', DONE: '检查完成' }
 const props = defineProps({ goals: { type: Array, required: true }, chatting: Boolean, activity: Boolean, sessionId: String })
 const selected = ref(props.goals[0].id)
@@ -133,8 +151,12 @@ const summaries = ref(new Map())
 const data = computed(() => summaries.value.get(goal.value.id))
 const preview = ref(null), undo = ref(null)
 const dismissed = ref(new Set())
-const previewQuote = quotes => quotes.find(q => q.playbackMs != null) || quotes[0]
+function previewQuote({ quotes, comments, danmaku, incomplete }) {
+  const quote = quotes.find(q => q.playbackMs != null) || quotes[0]
+  return quote && { ...quote, comments, danmaku, incomplete }
+}
 const detail = ref(null), opened = ref(''), detailError = ref(false)
+const counts = computed(() => opened.value ? detail.value : preview.value)
 const busy = ref(false), retry = new Map(), error = ref('')
 const router = useRouter()
 const route = useRoute()
@@ -147,7 +169,7 @@ const responses = { DONE: '已处理', INACCURATE: '不准确', MUTED: '已静�
 const showOthers = ref(false), showAll = ref(false)
 const entries = computed(() => props.goals.flatMap(goal => {
   const data = summaries.value.get(goal.id)
-  if (!data || (data.sessionId && data.sessionId !== props.sessionId)) return []
+  if (!data) return []
   const findings = Object.fromEntries(Object.entries(data.findings).map(([id,title]) => [id,{ title }]))
   return Object.entries({ ...findings, ...data.inbox }).map(([id,item]) => ({
     goal, data, id, item, key: goal.id + ':' + id
@@ -163,7 +185,9 @@ const visible = computed(() => [
   ...(showAll.value ? pending.value : first.value ? [first.value] : []),
   ...(showOthers.value ? others.value : [])
 ])
-const timeline = computed(() => props.activity ? [] : entries.value.flatMap(({ goal, data, id, item, key }) =>
+const timeline = computed(() => props.activity || !props.sessionId ? [] : entries.value
+  .filter(e => e.data.sessionId === props.sessionId)
+  .flatMap(({ goal, data, id, item, key }) =>
   (data.deliveries || []).filter(d => d.finding === id).map(d => ({
     goal, id, sequence: d.sequence, sessionId: data.sessionId, canReply: item.response === 'OPEN',
     delivery: true, key: [key, goal.version, d.sequence].join(':'), finding: key, at: d.at,
@@ -209,23 +233,31 @@ watch(() => props.sessionId, () => {
   detail.value = preview.value = undo.value = null
   if (timeline.value.length) collapsed.value = true
 })
-const headline = computed(() => busy.value ? '正在核对反馈…' : pending.value.length ? '有 ' + pending.value.length + ' 个问题值得看看。'
-  : error.value ? '部分视频尚未核对' : ready.value.length ? '你上次的修改有回访结果了。' : '暂时没有需要处理的问题。')
+const incomplete = computed(() => error.value || props.goals.some(g => {
+  const summary = summaries.value.get(g.id)
+  const latest = summary?.activity[0]
+  return summary?.automaticPaused || (latest && latest.outcome !== 'DONE')
+}))
+const headline = computed(() => busy.value ? '正在核对反馈…' : pending.value.length
+  ? (incomplete.value ? '已发现 ' + pending.value.length + ' 个问题，部分视频尚未核对' : '有 ' + pending.value.length + ' 个问题值得看看。')
+  : incomplete.value ? '部分视频尚未核对' : !last.value ? '等待首次检查' : ready.value.length ? '你上次的修改有回访结果了。' : '暂时没有需要处理的问题。')
 const last = computed(() => data.value?.activity[0])
 const sameDay = computed(() => last.value?.started.slice(0,10) === new Date().toISOString().slice(0,10))
 const message = computed(() => {
   if (data.value?.automaticPaused) return '自动检查连续失败，已暂停。可在任务中重新开启。'
   if (!last.value) return '还没有检查过。点击「立即检查」查看评论和弹幕。'
   if (last.value.outcome !== 'DONE') return labels[last.value.outcome]
-  if (data.value.inbox || Object.keys(data.value.findings).length) return ''
+  if (Object.keys(data.value.inbox || {}).length || Object.keys(data.value.findings).length) return ''
+  if (last.value.scanned > 0 && last.value.scanned < 3) return '本次只看到 ' + last.value.scanned + ' 条反馈，样本较少，先继续观察。'
   return last.value.scanned ? '本次检查暂未发现需要处理的问题。' : '暂时没有新反馈。'
 })
+function coverage(through) {
+  if (through == null) return '未核对'
+  return through === '0' ? '已读到末页' : '还需续查'
+}
 function localTime(started) {
   const date = new Date(started.replace(' ', 'T') + 'Z')
   return Number.isNaN(date.getTime()) ? started : date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
-}
-function timestamp(ms) {
-  return [Math.floor(ms/60000), Math.floor(ms/1000)%60].map(n => String(n).padStart(2,'0')).join(':')
 }
 async function load(check = false, change) {
   if (busy.value) return
@@ -271,8 +303,10 @@ async function load(check = false, change) {
     const lead = first.value
     if (lead && !collapsed.value && !signal.aborted) {
       try {
-        const evidence = await companionCheck(lead.goal,signal,{finding:lead.id})
-        preview.value = previewQuote(evidence.quotes)
+        lookup = new AbortController()
+        const previewSignal = lookup.signal
+        const evidence = await companionCheck(lead.goal,previewSignal,{finding:lead.id})
+        if (!previewSignal.aborted && lead.key === first.value?.key) preview.value = previewQuote(evidence)
       } catch { /* Explicit expansion offers retry without marking a preview as read. */ }
     }
   } catch {
@@ -337,7 +371,7 @@ async function expand(goal,id,key,item,force = false) {
     }
     if (!signal.aborted) {
       detail.value = result
-      if (key === first.value?.key) preview.value = previewQuote(result.quotes)
+      if (key === first.value?.key) preview.value = previewQuote(result)
     }
   } catch { if (!signal.aborted) detailError.value = true }
 }
@@ -388,7 +422,7 @@ h2 {font-weight:400;margin:0;font-size:16px;border-radius:20px 20px 20px 5px;bac
 article {background:var(--workbench-raised);border:1px solid #f0f0f1;border-radius:22px;padding:14px 16px;margin:4px 0 9px;max-width:468px;box-shadow:0 3px 18px #171c2709;}
 .meta {display:flex;align-items:center;gap:6px;}
 .meta svg {width:22px;height:22px;stroke:#191a1d;stroke-width:1.7;fill:none;stroke-linejoin:round;stroke-linecap:round;flex:none;}
-.counts {display:flex;gap:10px;margin:0 0 4px;}
+.counts {display:flex;flex-wrap:wrap;gap:4px 10px;margin:8px 0 4px;}
 .meta,.quiet,.tools,details,p {color:var(--workbench-muted);font-size:13px;}
 b,a,[role=alert] {color:#075fc0;margin-right:9px;}
 .finding {display:block;text-align:left;font-size:16px;font-weight:600;padding:5px 0;overflow-wrap:anywhere;max-width:100%;}
@@ -418,6 +452,8 @@ h3 {font-size:22px;font-weight:650;line-height:42px;margin:0 0 18px;}
 }
 .tools {margin:16px 0 4px;flex-wrap:wrap;}
 .tools select {border:0;background:transparent;width:auto;max-width:65%;padding:5px;}
+.history {margin:10px 0;}
+.history a {display:block;padding:6px;}
 summary {cursor:pointer;padding:6px 0;}
 .options {position:relative;}
 .options summary {list-style:none;padding:6px 9px;}

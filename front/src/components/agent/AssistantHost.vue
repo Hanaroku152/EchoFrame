@@ -77,7 +77,15 @@ const { readable, creator, checking, error: capabilityError, refresh: refreshCap
   onRefresh() { if (assistant.page?.videoId !== pageVideo.value) assistant.page = null },
 })
 onBeforeUnmount(stopCapabilities)
-watch([visible, accountKey], () => { if (visible.value && users.isLogin) mounted.value = true }, { immediate: true })
+watch([visible, accountKey], () => {
+  if (!visible.value || !users.isLogin) return
+  if (isHome.value && router.hasRoute('Companion')) {
+    assistant.open = false
+    router.push({ name: 'Companion' })
+    return
+  }
+  mounted.value = true
+}, { immediate: true })
 watch(() => route.query.assistant, value => { if (value === '1') assistant.show() }, { immediate: true })
 </script>
 <style scoped>

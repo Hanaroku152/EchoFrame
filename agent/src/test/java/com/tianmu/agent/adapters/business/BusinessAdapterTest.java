@@ -20,6 +20,7 @@ class BusinessAdapterTest {
     ObjectMapper mapper=new ObjectMapper().findAndRegisterModules();
     List<String> headers=new CopyOnWriteArrayList<>(); Set<Long> allowed=Set.of(1001L); volatile int metricStatus=200;
     volatile boolean oversized;
+    volatile Object publicationReceipt;
     volatile String feedbackBody="";volatile int feedbackStatus=200;
     final List<String> paths=new CopyOnWriteArrayList<>();
     volatile boolean completeAudience;
@@ -38,6 +39,7 @@ class BusinessAdapterTest {
                 exchange.sendResponseHeaders(feedbackStatus,bytes.length);exchange.getResponseBody().write(bytes);exchange.close();return;
             }
             if(path.endsWith("principal")) value=Map.of("tenantId","tianmu","userId","881");
+            else if(path.contains("/creator-publications")) value=publicationReceipt;
             else if(path.endsWith("my-videos"))value=Map.of("items",List.of(Map.of("videoId","1001","title","小鸭日常","durationMs",31000,"publishedAt","2026-10-28T00:00:00Z")),"nextOffset",1,"hasMore",false);
             else if((path.endsWith("authorize") || path.endsWith("authorize-readable"))) {
                 JsonNode body=mapper.readTree(exchange.getRequestBody()); Set<Long> result=new HashSet<>();
@@ -77,6 +79,20 @@ class BusinessAdapterTest {
         adapter=new RemoteBusinessAdapter(new BusinessProperties(URI.create("http://127.0.0.1:"+server.getAddress().getPort()),5000),mapper,provider);
     }
     @AfterEach void stop(){server.stop(0);}
+    @Test void publicationRequiresAnExplicitBooleanReceipt() {
+        var scope=adapter.forCreate("creator","",null,new com.tianmu.agent.core.RequestContext("1001"),null);
+        var draft=new com.tianmu.agent.interaction.CreatorDraft(UUID.randomUUID(),scope.tenantId(),scope.userId(),
+                "1001","COMMENT","PUBLISHING",List.of(new com.tianmu.agent.interaction.CreatorDraft.Item("123","ok",null)));
+        for (var invalid : List.of(Map.of(),Map.of("published","true"),Map.of("published",1))) {
+            publicationReceipt=invalid;
+            assertThrows(AgentException.class,()->adapter.published(draft,scope));
+            assertThrows(AgentException.class,()->adapter.publish(draft,scope));
+        }
+        publicationReceipt=Map.of("published",false);
+        assertFalse(adapter.published(draft,scope));
+        publicationReceipt=Map.of("published",true);
+        assertTrue(adapter.published(draft,scope));
+    }
     @Test void contentReadIdentityUsesViewerCredentialsAndPropagatesRevocationOrVersionConflict(){
         var scope=adapter.forCreate("viewer-read-token","",null,new com.tianmu.agent.core.RequestContext("1001"),null);
         var control=new CallControl(Instant.now().plusSeconds(5),new CancellationToken());

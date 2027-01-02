@@ -58,6 +58,8 @@ public final class MysqlCompanionLedger {
                 VALUES (?,?,?,?,?,?,?,?,?) AS incoming
                 ON DUPLICATE KEY UPDATE
                 fingerprint=IF(incoming.revision>agent_companion_evidence.revision,NULL,agent_companion_evidence.fingerprint),
+                skip_count=IF(incoming.revision>agent_companion_evidence.revision,0,agent_companion_evidence.skip_count),
+                retry_after=IF(incoming.revision>agent_companion_evidence.revision,NULL,agent_companion_evidence.retry_after),
                 batch_id=IF(incoming.revision>agent_companion_evidence.revision,NULL,agent_companion_evidence.batch_id),
                 finding_id=IF(incoming.revision>agent_companion_evidence.revision,NULL,agent_companion_evidence.finding_id),
                 viewer_hash=IF(incoming.revision>agent_companion_evidence.revision,incoming.viewer_hash,agent_companion_evidence.viewer_hash),
@@ -104,11 +106,11 @@ public final class MysqlCompanionLedger {
 
     /** The caller resolves text only for the exact source revision, outside storage. */
     public boolean classify(Map<Key,CompanionClassifier.Item> input, CompanionClassifier.Model model, CallControl control) {
-        return classify(input,model,control,() -> {},() -> {});
+        return classify(input,model,control,Map.of(),() -> {},() -> {});
     }
 
     boolean classify(Map<Key,CompanionClassifier.Item> input, CompanionClassifier.Model model, CallControl control,
-                     Runnable recheckPages, Runnable beforeCommit) {
+                     Map<Key,String> previous, Runnable recheckPages, Runnable beforeCommit) {
         if (input.isEmpty()) return false;
         if (input.size() > CompanionClassifier.MAX_ITEMS) throw new IllegalArgumentException("Batch too large");
         var rows = new LinkedHashMap<>(input);
@@ -119,9 +121,9 @@ public final class MysqlCompanionLedger {
             positions.addAll(db.query("""
                     SELECT playback_ms FROM agent_companion_evidence WHERE tenant_id=? AND owner_user_id=? AND goal_id=?
                     AND source=? AND video_id=? AND feedback_id=? AND revision=? AND viewer_hash IS NOT NULL
-                    AND finding_id IS NULL AND batch_id IS NULL
+                    AND finding_id IS NULL AND batch_id <=> ?
                     """, (rs,i) -> rs.getObject(1, Long.class), owner.tenantId(), owner.userId(), goal.toString(),
-                    key.source().name(), key.video(), key.feedback(), key.revision()));
+                    key.source().name(), key.video(), key.feedback(), key.revision(), previous.get(key)));
         }
         if (positions.isEmpty()) return false;
         if (positions.size() != keys.size()) throw new ConcurrentModificationException("Refresh batch");
@@ -175,11 +177,13 @@ public final class MysqlCompanionLedger {
             for (int i = 0; i < keys.size(); i++) {
                 Key key = keys.get(i);
                 if (db.update("""
-                        UPDATE agent_companion_evidence SET finding_id=?,batch_id=?,signal_kind=?
+                        UPDATE agent_companion_evidence SET finding_id=?,batch_id=?,signal_kind=?,retry_after=NULL,
+                        skip_count=IF(? IS NULL,IF(skip_version <=> ?,skip_count+1,1),0),skip_version=?
                         WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND source=? AND video_id=?
-                        AND feedback_id=? AND revision=? AND viewer_hash IS NOT NULL AND finding_id IS NULL AND batch_id IS NULL
-                        """, Objects.toString(links[i], null), batch.toString(), signals[i], owner.tenantId(), owner.userId(),
-                        goal.toString(), key.source().name(), key.video(), key.feedback(), key.revision()) != 1)
+                        AND feedback_id=? AND revision=? AND viewer_hash IS NOT NULL AND finding_id IS NULL AND batch_id <=> ?
+                        """, Objects.toString(links[i], null), batch.toString(), signals[i], signals[i],
+                        CompanionClassifier.VERSION, CompanionClassifier.VERSION, owner.tenantId(), owner.userId(),
+                        goal.toString(), key.source().name(), key.video(), key.feedback(), key.revision(),previous.get(key)) != 1)
                     throw new ConcurrentModificationException("Stale evidence");
             }
             beforeCommit.run();

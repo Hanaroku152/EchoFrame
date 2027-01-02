@@ -26,8 +26,17 @@ export function findingQuestion(message) {
   return match[2] || (match[1] ? '帮我起草' + match[1] : '帮我查一下这个问题')
 }
 
-export function findingAnswer(message, text) {
-  if (!findingTask.test(message) || text.includes('```')) return { text }
+export function timestamp(ms) {
+  return [Math.floor(ms/60000), Math.floor(ms/1000)%60].map(n => String(n).padStart(2,'0')).join(':')
+}
+
+export function sampleSeconds(note) {
+  if (!/^[1-9]\d{0,18}$/.test(note.videoId) || !Array.isArray(note.sampledAtMs)) return []
+  return [...new Set(note.sampledAtMs.filter(ms => Number.isSafeInteger(ms) && ms >= 0).map(ms => Math.floor(ms / 1000)))]
+}
+
+export function findingAnswer(message, text, hasVideo = false) {
+  if ((!hasVideo && !findingTask.test(message)) || text.includes('```')) return { text }
   const parts = text.split(/\r?\n(?:#{1,4} )?(?:\*\*)?依据[：:]?(?:\*\*)?[：:]?[ \t]*\r?\n/)
   if (parts.length !== 2 || !parts.every(part => part.trim())) return { text }
   return { text: parts[0].trim(), evidence: parts[1].trim() }

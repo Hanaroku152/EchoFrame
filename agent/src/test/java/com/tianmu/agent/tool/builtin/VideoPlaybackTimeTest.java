@@ -1,5 +1,7 @@
 package com.tianmu.agent.tool.builtin;
 
+import com.tianmu.agent.core.VideoContent;
+
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -21,11 +23,11 @@ class VideoPlaybackTimeTest {
         verify(context).checkVideoQuery(123,270000L,300000L);verify(context).checkVideoQuery(123,299000L,305000L);
     }
     @Test void convertsMillisecondsWithoutLosingFractionOrHours() {
-        assertEquals("04:30",AnalyzeVideoContentTool.playbackTime(270000));
-        assertEquals("05:00",AnalyzeVideoContentTool.playbackTime(300000));
-        assertEquals("00:00.001",AnalyzeVideoContentTool.playbackTime(1));
-        assertEquals("1:00:00.125",AnalyzeVideoContentTool.playbackTime(3600125));
-        assertThrows(IllegalArgumentException.class,()->AnalyzeVideoContentTool.playbackTime(-1));
+        assertEquals("04:30",VideoContent.playbackTime(270000));
+        assertEquals("05:00",VideoContent.playbackTime(300000));
+        assertEquals("00:00.001",VideoContent.playbackTime(1));
+        assertEquals("1:00:00.125",VideoContent.playbackTime(3600125));
+        assertThrows(IllegalArgumentException.class,()->VideoContent.playbackTime(-1));
     }
     @Test void toolExposesFormattedRangeAlongsideOriginalEvidence() {
         var facts=new com.tianmu.agent.core.VideoContent.Facts("video-content-v1",123,"v1",270000,300000,"板书",

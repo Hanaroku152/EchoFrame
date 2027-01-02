@@ -911,7 +911,11 @@ class Stage8aQuickChatAndBatchFixTest {
         assertTrue(batchCalls.get() >= 2 && elapsedMs < 30_000L);
 
         var asset = service.asset(job.id(), owner, req);
+        var absent = service.search(asset, "未出现的关键词", 0, 10);
+        assertEquals(0, absent.get("matched_records"));
+        assertTrue(absent.get("reading_guidance").toString().contains("未找到对应原话"));
         var page0 = service.search(asset, "折叠", 0, 10);
+        assertFalse(page0.containsKey("reading_guidance"));
         assertTrue(page0.containsKey("top_direct_matches"));
         assertTrue(page0.containsKey("top_context_only_matches"));
         var parentHit = ((List<Map<String, Object>>) page0.get("matches")).stream()

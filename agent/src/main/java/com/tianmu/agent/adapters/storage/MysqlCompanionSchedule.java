@@ -43,7 +43,9 @@ public final class MysqlCompanionSchedule {
                     """,Long.class,id,g.tenant(),g.user(),g.video());
             if (versions.isEmpty() || versions.get(0)>g.version()) throw new ConcurrentModificationException();
             if (enabled && state(g)==State.ACTIVE) return;
-            db.update("DELETE FROM agent_companion_event WHERE goal_id=?",id);
+            // Resume a committed refresh only for the same revision. Disabling cascades from the timer.
+            if (enabled && versions.get(0)!=g.version())
+                db.update("DELETE FROM agent_companion_event WHERE goal_id=?",id);
             if (enabled) db.update("UPDATE agent_companion_timer SET goal_version=?,failures=0,next_due=UTC_TIMESTAMP(6) WHERE goal_id=?",g.version(),id);
             else db.update("DELETE FROM agent_companion_timer WHERE goal_id=?",id);
         });
@@ -125,7 +127,7 @@ public final class MysqlCompanionSchedule {
         String id = g.id().toString();
         db.update("UPDATE agent_companion_timer SET failures=failures+1 WHERE goal_id=?",id);
         if (db.update("UPDATE agent_companion_timer SET next_due=NULL WHERE goal_id=? AND failures>=4",id)==0) return false;
-        db.update("DELETE FROM agent_companion_event WHERE goal_id=?",id);
+        db.update("UPDATE agent_companion_event SET lease_id=NULL,available_at=UTC_TIMESTAMP(6) WHERE goal_id=?",id);
         return true;
     }
 }

@@ -11,15 +11,15 @@
       <p v-if="error" role="alert">{{ error }}</p>
       <template v-if="result">
         <p>{{ targetTitle }} · {{ result.source === 'COMMENT' ? '评论' : '弹幕' }}</p>
-        <p>发布后 {{ offset }} 起观察 {{ result.hours }} 小时</p>
+        <p>{{ result.offsetMs ? `发布后 ${offset}` : '发布时' }}起观察 {{ result.hours }} 小时</p>
         <template v-if="result.state === 'READY'">
           <div v-for="(side, i) in [result.before, result.after]" :key="i" class="side">
             <span>{{ i ? '新一期' : '原视频' }}</span>
             <span>{{ side.people }} / {{ side.total }} 人</span>
             <strong>{{ percent(side) }}</strong>
           </div>
-          <p>同类问题人数 / 该来源反馈人数，均按观众去重。</p>
-          <strong>{{ trends[result.trend] }}</strong>
+          <p>同类问题人数 / 该来源反馈人数。两期均剔除明显刷屏，按观众去重。</p>
+          <strong>{{ comparison }}</strong>
           <p>仅描述反馈变化，不能据此判断是否由改动引起。</p>
           <details>
             <summary>查看两期依据</summary>
@@ -41,7 +41,7 @@
         </template>
       </template>
       <template v-if="(!state || state === 'PREVIOUS') && !result">
-        <p v-if="state === 'PREVIOUS'">授权状态已变更，原回访不会自动继续。请核对修改项后重新安排。</p>
+        <p v-if="state === 'PREVIOUS'">授权已变更或原回访未完成，不会自动继续。请核对修改项后重新安排。</p>
         <p v-if="!options.length">请先在任务里关注新一期视频。</p>
         <form v-else @submit.prevent="submit">
           <label>可比的新一期
@@ -83,8 +83,14 @@ const open = ref(false), target = ref(''), effective = ref(''), source = ref('CO
 const busy = ref(false), error = ref(''), result = ref(null)
 const controller = new AbortController()
 const trends = { UP: '同类反馈占比上升', DOWN: '同类反馈占比下降', SAME: '同类反馈占比持平', SMALL: '至少一期不足 20 位反馈观众，样本不足，暂不判断趋势。' }
+const comparison = computed(() => {
+  const { trend, before, after } = result.value
+  if (trend === 'UP' && after.people < before.people) return '反映问题的人数减少，但占比上升'
+  if (trend === 'DOWN' && after.people > before.people) return '反映问题的人数增加，但占比下降'
+  return trends[trend]
+})
 const states = {
-  WAITING: '已安排，等待回访。', RUNNING: '正在核对两期反馈。', EMPTY: '至少一期没有反馈，无法比较。',
+  WAITING: '已安排，等待回访。', RUNNING: '正在核对两期反馈。', EMPTY: '至少一期没有有效反馈，无法比较。',
   CHANGED: '反馈或修改项已变化，原结果不再适用。', LIMIT: '反馈超出单次核对容量，未截取样本比较。',
   EXPIRED: '已超过回访时限，未得出结论。', FAILED: '未能核实两期反馈，请检查授权。'
 }
@@ -114,6 +120,7 @@ async function load(plan) {
   try {
     result.value = await companionFollowup(props.goal, props.finding, plan, controller.signal)
     emit('updated', result.value.state)
+    if (result.value.state === 'PREVIOUS') result.value = null
   } catch {
     error.value = '无法核对回访，请检查两期授权、发布时间和观察时长。'
   } finally { busy.value = false }

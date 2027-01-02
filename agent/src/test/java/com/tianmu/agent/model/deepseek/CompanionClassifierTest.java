@@ -35,6 +35,16 @@ class CompanionClassifierTest {
         verifyNoMoreInteractions(client);
     }
 
+    @Test void copiedTitleKeepsTheGroupWithoutStoringTheQuote() throws Exception {
+        var model = mock(Model.class);
+        when(model.infer(anyString(),anyMap(),any())).thenReturn(json.readTree("""
+                {"groups":[{"title":"声音太小","signal":"NORMAL","prior":null,"ids":[1,2,3]}],"skip":[]}
+                """));
+        var feedback = List.of(new Item("声音太小",null),new Item("听不清",null),new Item("人声大点",null));
+        var result = CompanionClassifier.classify(model,feedback,List.of(1L,2L,3L),Map.of(),control);
+        assertEquals(List.of(new Group("观众反馈音频清晰度问题",null,List.of(0,1,2),Signal.NORMAL)),result);
+    }
+
     @Test void invalidReferencesRejectWholeResponse() throws Exception {
         var model = mock(Model.class);
         for (String result : List.of(

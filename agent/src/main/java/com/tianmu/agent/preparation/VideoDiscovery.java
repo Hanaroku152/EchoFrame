@@ -521,6 +521,7 @@ public final class VideoDiscovery {
                 .replaceFirst("(?<=.{4})手机$", "")
                 .replaceFirst("的$", "")
                 .replaceFirst("\\s+", " ");
+        if (title.matches("根据|基于|按照|看|看完|观看|告诉我")) return null;
         return cleanTitle(title);
     }
     private static String cleanTitle(String value){

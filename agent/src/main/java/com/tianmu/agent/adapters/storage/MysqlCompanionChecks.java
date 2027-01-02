@@ -4,6 +4,7 @@ import com.tianmu.agent.adapters.storage.MysqlCompanionLedger.Key;
 import com.tianmu.agent.core.AgentTypes.AccessScope;
 import com.tianmu.agent.core.FeedbackAnalysis.Source;
 import com.tianmu.agent.feedback.CompanionClassifier;
+import com.tianmu.agent.feedback.CompanionReminder;
 import com.tianmu.agent.runtime.control.CallControl;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -16,10 +17,16 @@ import java.security.MessageDigest;
 /** A bounded pass over one authorized video. Text lives only for this request. */
 public final class MysqlCompanionChecks {
     public record Row(long id, String text, String parent, Long playbackMs, String viewer) {
-        String fingerprint() {
+        String fingerprint() { return digest(null); }
+        boolean matches(String stored,String oldViewer) {
+            return fingerprint().equals(stored) || oldViewer!=null && digest(oldViewer).equals(stored);
+        }
+        String digest(String legacyViewer) {
             try {
                 var digest = MessageDigest.getInstance("SHA-256");
-                for (String field : List.of(text, Objects.toString(parent,""), Objects.toString(playbackMs,""), viewer)) {
+                var fields = new ArrayList<>(List.of(text, Objects.toString(parent,""), Objects.toString(playbackMs,"")));
+                if (legacyViewer!=null) fields.add(legacyViewer);
+                for (String field : fields) {
                     digest.update((field.length()+":"+field).getBytes(StandardCharsets.UTF_8));
                 }
                 return HexFormat.of().formatHex(digest.digest());
@@ -34,7 +41,7 @@ public final class MysqlCompanionChecks {
         default boolean background() { return false; }
     }
     public static final class Busy extends ConcurrentModificationException {}
-    public record Activity(String started, String outcome, int scanned, int pending) {}
+    public record Activity(String started, String outcome, int scanned, int pending, String commentThrough, String danmakuThrough) {}
     public record Quote(Source source, String text, Long playbackMs) {}
     public record Detail(List<Quote> quotes, int comments, int danmaku, boolean incomplete) {}
     private final JdbcTemplate db;
@@ -59,9 +66,9 @@ public final class MysqlCompanionChecks {
 
     public List<Activity> activity() {
         reader.verify();
-        return db.query("SELECT started_at,outcome,scanned,pending FROM agent_companion_check" + SCOPE +
+        return db.query("SELECT started_at,outcome,scanned,pending,comment_through,danmaku_through FROM agent_companion_check" + SCOPE +
                 "ORDER BY started_at DESC LIMIT 10", (r,i) -> new Activity(r.getString(1),r.getString(2),
-                r.getInt(3),r.getInt(4)),tenant,user,goal);
+                r.getInt(3),r.getInt(4),r.getString(5),r.getString(6)),tenant,user,goal);
     }
 
     public Map<UUID,String> findings() {
@@ -83,9 +90,9 @@ public final class MysqlCompanionChecks {
             }
             Row row = rows.get(0);
             if (db.queryForObject("SELECT COUNT(*) FROM agent_companion_evidence"+SCOPE+
-                    "AND source=? AND video_id=? AND feedback_id=? AND revision=? AND finding_id=? AND fingerprint=?",
+                    "AND source=? AND video_id=? AND feedback_id=? AND revision=? AND finding_id=? AND fingerprint IN (?,?)",
                     Integer.class,tenant,user,goal,key.source().name(),video,key.feedback(),key.revision(),
-                    finding.toString(),row.fingerprint())!=1) {
+                    finding.toString(),row.fingerprint(),row.digest(e.viewerHash()))!=1) {
                 invalidate(key);
                 continue;
             }
@@ -127,9 +134,10 @@ public final class MysqlCompanionChecks {
         return Boolean.TRUE.equals(tx.execute(status -> {
             db.update("INSERT INTO agent_companion_scan(tenant_id,owner_user_id,goal_id) VALUES(?,?,?) " +
                     "ON DUPLICATE KEY UPDATE goal_id=goal_id",tenant,user,goal);
+            boolean available = scanAvailable(db,tenant,user,goal);
             if (db.queryForObject("SELECT COUNT(*) FROM agent_companion_check"+SCOPE+"AND request_id=?",
                     Integer.class,tenant,user,goal,request)>0) return false;
-            if (!scanAvailable(db,tenant,user,goal)) throw new Busy();
+            if (!available) throw new Busy();
             db.update("UPDATE agent_companion_scan SET running=?,deadline=UTC_TIMESTAMP(6)+INTERVAL 2 MINUTE"+SCOPE,
                     request,tenant,user,goal);
             db.update("INSERT INTO agent_companion_check(tenant_id,owner_user_id,goal_id,request_id,goal_version,started_at,outcome) "+
@@ -144,6 +152,9 @@ public final class MysqlCompanionChecks {
         if (!claim(request, version)) return;
         try {
             var pending = new LinkedHashMap<Key,CompanionClassifier.Item>();
+            var isolated = new LinkedHashMap<Key,CompanionClassifier.Item>();
+            var skipped = new LinkedHashMap<Key,CompanionClassifier.Item>();
+            var previous = new HashMap<Key,String>();
             var pages = new EnumMap<Source,List<Row>>(Source.class);
             var cursors = new EnumMap<Source,Long>(Source.class);
             int scanned = 0;
@@ -157,11 +168,20 @@ public final class MysqlCompanionChecks {
                 reader.verify();
                 more |= Boolean.TRUE.equals(tx.execute(s -> {
                     lock(request);
-                    return ingest(source, column, after, rows, pending);
+                    return ingest(request, source, column, after, rows, pending, isolated, skipped, previous);
                 }));
                 scanned += rows.size();
             }
             String outcome = more ? "MORE" : "DONE";
+            int total = pending.size()+isolated.size();
+            // Revisit uncertain rows only alongside fresh work, never on an idle or isolation pass.
+            int revisit = pending.isEmpty() ? 0 : Math.min(3, skipped.size());
+            int freshLimit = CompanionClassifier.MAX_ITEMS - revisit;
+            // Retry a rejected batch one item per check, after fresh feedback.
+            if (pending.isEmpty() && !isolated.isEmpty()) {
+                var first = isolated.entrySet().iterator().next();
+                pending.put(first.getKey(),first.getValue());
+            }
             if (!pending.isEmpty()) {
                 int calls = callsToday(db,tenant,user,goal);
                 if (calls>=7) outcome="DEFERRED";
@@ -171,36 +191,50 @@ public final class MysqlCompanionChecks {
                     // Reserve half for each source, then lend unused slots in page order.
                     for (Source source : Source.values()) {
                         pending.entrySet().stream().filter(e -> e.getKey().source()==source)
-                                .limit(CompanionClassifier.MAX_ITEMS/2).forEach(e -> batch.put(e.getKey(),e.getValue()));
+                                .limit(freshLimit/2).forEach(e -> batch.put(e.getKey(),e.getValue()));
                     }
                     for (var entry : pending.entrySet()) {
-                        if (batch.size()==CompanionClassifier.MAX_ITEMS) break;
+                        if (batch.size()==freshLimit) break;
                         batch.put(entry.getKey(),entry.getValue());
                     }
                     reader.verify();
-                    int remaining = pending.size()-batch.size();
+                    int remaining = total-batch.size();
+                    skipped.entrySet().stream().limit(revisit).forEach(e -> batch.put(e.getKey(),e.getValue()));
                     int count = scanned;
                     String result = more || remaining>0 ? "MORE" : "DONE";
-                    if (!ledger.classify(batch,model,control,() -> {
+                    try {
+                        if (!ledger.classify(batch,model,control,previous,() -> {
+                            reader.verify();
+                            for (Source source : Source.values()) {
+                                var ids = batch.keySet().stream().filter(k -> k.source()==source).map(Key::feedback).toList();
+                                if (ids.isEmpty()) continue;
+                                var current = reader.page(source,cursors.get(source));
+                                for (Row row : pages.get(source))
+                                    if (ids.contains(row.id()) && !current.contains(row))
+                                        throw new ConcurrentModificationException("Feedback changed during inference");
+                            }
+                        },() -> {
+                            // Keep the final authorization check and lease fence inside the commit.
+                            reader.verify();
+                            finish(request,result,count,remaining);
+                        })) throw new ConcurrentModificationException("Batch no longer pending");
+                    } catch (CompanionClassifier.InvalidBatch invalid) {
                         reader.verify();
-                        for (Source source : Source.values()) {
-                            var ids = batch.keySet().stream().filter(k -> k.source()==source).map(Key::feedback).toList();
-                            if (ids.isEmpty()) continue;
-                            var current = reader.page(source,cursors.get(source));
-                            for (Row row : pages.get(source))
-                                if (ids.contains(row.id()) && !current.contains(row))
-                                    throw new ConcurrentModificationException("Feedback changed during inference");
-                        }
-                    },() -> {
-                        // Keep the final authorization check and lease fence inside the commit.
-                        reader.verify();
-                        finish(request,result,count,remaining);
-                    })) throw new ConcurrentModificationException("Batch no longer pending");
+                        tx.executeWithoutResult(status -> {
+                            lock(request);
+                            for (Key key : batch.keySet()) {
+                                db.update("UPDATE agent_companion_evidence SET retry_after=UTC_TIMESTAMP(6)+INTERVAL ? HOUR"+
+                                        SCOPE+"AND source=? AND video_id=? AND feedback_id=? AND revision=? AND batch_id IS NULL",
+                                        batch.size()==1 ? 24 : 0,tenant,user,goal,key.source().name(),video,key.feedback(),key.revision());
+                            }
+                        });
+                        throw invalid;
+                    }
                     return;
                 }
             }
             reader.verify();
-            finish(request,outcome,scanned,pending.size());
+            finish(request,outcome,scanned,total);
         } catch (RuntimeException ex) {
             finish(request,"FAILED",0,0);
             throw ex;
@@ -227,16 +261,20 @@ public final class MysqlCompanionChecks {
         });
     }
 
-    private record Prior(long revision,String hash,boolean pending) {}
+    private record Prior(long revision,String hash,boolean pending,boolean isolated,String viewer,String skippedBatch) {}
 
-    private boolean ingest(Source source,String column,long after,List<Row> rows,Map<Key,CompanionClassifier.Item> pending) {
+    private boolean ingest(String request,Source source,String column,long after,List<Row> rows,Map<Key,CompanionClassifier.Item> pending,
+                           Map<Key,CompanionClassifier.Item> isolated, Map<Key,CompanionClassifier.Item> skipped,
+                           Map<Key,String> previous) {
         if (rows.size()>100) throw new IllegalArgumentException("Invalid page");
         long end = rows.size()==100 ? rows.get(rows.size()-1).id() : Long.MAX_VALUE;
         Map<Long,Prior> existing = new HashMap<>();
-        db.query("SELECT feedback_id,revision,fingerprint,batch_id IS NULL AND finding_id IS NULL FROM agent_companion_evidence"+
+        db.query("SELECT feedback_id,revision,fingerprint,batch_id IS NULL AND finding_id IS NULL "+
+                "AND (retry_after IS NULL OR retry_after<=UTC_TIMESTAMP(6)),retry_after IS NOT NULL,viewer_hash,"+
+                "IF(finding_id IS NULL AND (skip_count<3 OR NOT(skip_version <=> ?)),batch_id,NULL) FROM agent_companion_evidence"+
                 SCOPE+"AND source=? AND video_id=? AND feedback_id>? AND feedback_id<=? FOR UPDATE",
-                r -> { existing.put(r.getLong(1),new Prior(r.getLong(2),r.getString(3),r.getBoolean(4))); },
-                tenant,user,goal,source.name(),video,after,end);
+                r -> { existing.put(r.getLong(1),new Prior(r.getLong(2),r.getString(3),r.getBoolean(4),r.getBoolean(5),r.getString(6),r.getString(7))); },
+                CompanionClassifier.VERSION,tenant,user,goal,source.name(),video,after,end);
         long last = after;
         boolean backlog = false;
         for (Row row : rows) {
@@ -244,17 +282,22 @@ public final class MysqlCompanionChecks {
             last = row.id();
             var prior = existing.remove(last);
             String hash = row.fingerprint();
-            boolean changed = prior==null || !hash.equals(prior.hash());
+            boolean changed = prior==null || !row.matches(prior.hash(),prior.viewer());
             long revision = prior==null ? 1 : prior.revision()+(changed?1:0);
             var key = new Key(source,video,last,revision);
-            if (changed) {
-                ledger.observe(key,row.viewer(),row.playbackMs());
-                db.update("UPDATE agent_companion_evidence SET fingerprint=?"+SCOPE+
-                        "AND source=? AND video_id=? AND feedback_id=?",hash,tenant,user,goal,source.name(),video,last);
+            if (changed) ledger.observe(key,row.viewer(),row.playbackMs());
+            if (changed || !hash.equals(prior.hash()) || !row.viewer().equals(prior.viewer())) {
+                db.update("UPDATE agent_companion_evidence SET fingerprint=?,viewer_hash=?"+SCOPE+
+                        "AND source=? AND video_id=? AND feedback_id=?",hash,row.viewer(),tenant,user,goal,source.name(),video,last);
             }
-            if ((changed || prior.pending()) && !row.text().isBlank()) {
-                pending.put(key,new CompanionClassifier.Item(row.text(),row.parent()));
+            if (!CompanionReminder.substantive(row.text())) continue;
+            if (changed || prior.pending()) {
+                var queue = !changed && prior.isolated() ? isolated : pending;
+                queue.put(key,new CompanionClassifier.Item(row.text(),row.parent()));
                 backlog = true;
+            } else if (prior.skippedBatch()!=null) {
+                skipped.put(key,new CompanionClassifier.Item(row.text(),row.parent()));
+                previous.put(key,prior.skippedBatch());
             }
         }
         for (var absent : existing.entrySet()) {
@@ -264,6 +307,10 @@ public final class MysqlCompanionChecks {
         // Reread pending pages after interruption; restart at zero after a sweep to catch late IDs and edits.
         long cursor = backlog ? after : rows.size()==100 ? last : 0;
         db.update("UPDATE agent_companion_scan SET "+column+"=?"+SCOPE,cursor,tenant,user,goal);
+        // Coverage describes what we read, even when pending classification pins the resume cursor.
+        String through = source==Source.COMMENT ? "comment_through" : "danmaku_through";
+        db.update("UPDATE agent_companion_check SET "+through+"=?"+SCOPE+"AND request_id=?",
+                rows.size()==100 ? last : 0,tenant,user,goal,request);
         return rows.size()==100 || cursor!=0;
     }
 }

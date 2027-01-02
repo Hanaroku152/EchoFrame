@@ -620,6 +620,10 @@ public class ToolDispatcher {
         }
         public Optional<ToolResult> screenReportBeforeVision(long videoId) { return ToolDispatcher.this.screenReportBeforeVision(run,videoId,run.execution().evidence()); }
         public void checkVideoQuery(long videoId) { checkVideoQuery(videoId,null,null); }
+        public boolean hasViewerInput() {
+            var page = run.memory().environment();
+            return page!=null && page.viewerInput()!=null;
+        }
         public void checkCreatorDraft(long videoId, String kind) {
             run.checkpoint();
             if (!run.owner.videoIds().contains(videoId)) throw new AgentException("FORBIDDEN", "Creator draft requires ownership of this video");

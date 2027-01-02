@@ -6,6 +6,13 @@ import java.util.*;
 /** Playback times are milliseconds; these are sampled model observations, not verified causes. */
 public final class VideoContent {
     private VideoContent() {}
+    public static String playbackTime(long milliseconds) {
+        if(milliseconds<0)throw new IllegalArgumentException("Invalid playback time");
+        long seconds=milliseconds/1000, hours=seconds/3600, minutes=seconds/60%60, remaining=seconds%60;
+        String time=hours>0?String.format(Locale.ROOT,"%d:%02d:%02d",hours,minutes,remaining)
+                :String.format(Locale.ROOT,"%02d:%02d",minutes,remaining);
+        return milliseconds%1000==0?time:time+String.format(Locale.ROOT,".%03d",milliseconds%1000);
+    }
     public record Source(long videoId, String sourceVersion, long durationMs) {}
     public record Sampling(String revision, int shortFrames, int mediumFrames) {
         public static final int MAX_FRAMES = 12;

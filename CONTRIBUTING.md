@@ -18,11 +18,13 @@ Agent当前跨模块规范与实现范围见[治理入口](agent/docs/Agent架�
 | 范围 | 本地开发 | 提交前验证 |
 |---|---|---|
 | [业务服务](src/AGENTS.md) | 按 [部署说明](docs/DEPLOYMENT.md) 准备隔离服务后运行 `mvn spring-boot:run` | `mvn -B verify`，监听链路另核对 CI 的 watch-http |
-| [前端](front/AGENTS.md) | 在 front/ 运行 `npm ci` 和 `npm run serve` | `npm run test:agent`、`npm run build`、`npm run build:pages`，页面改动按 [浏览器回归](docs/browser-regression.md) 验证 |
+| [前端](front/AGENTS.md) | 在 front/ 运行 `npm ci` 和 `npm run serve` | `npm run test:agent`、`npm run build`、`npm run build:pages`，页面改动按 [浏览器回归](docs/browser-regression.md) 验证，涉及界面或交互改动须在 PR 附同场景改前/改后对照截图或录屏动图 |
 | [Agent](agent/AGENTS.md) | `mvn -B -f agent/pom.xml package` 后按 [README](README.md) 启动免 Key 演示 | `mvn -B -f agent/pom.xml verify`，再运行下方治理和演示检查 |
 | [维护脚本](scripts/AGENTS.md) | 使用合成输入和临时目录 | `python -m unittest discover -s scripts -p "test_*.py"`，完整回归使用 Linux，目录联接用例在 Windows 验证 |
 
 接口变更同步核对调用方和返回值兼容性。PR 说明实际运行的命令、结果与未覆盖场景。
+
+涉及用户可见的界面或交互改动时，请在 PR 描述中直接粘贴同场景、同演示数据、同视口的改前/改后对照图（交互或动效附录屏/动图），不要把截图或录屏提交进代码仓库，上传前确认画面已脱敏；若改动触及 `front/` 但不影响界面表现，请在 PR 勾选或注明“无界面改动”及原因。仓库的 [界面对照提醒工作流](.github/workflows/pr-ui-evidence.yml) 会在 PR 触及 `front/` 且缺少对照媒体与跳过说明时发出非阻塞提醒。
 
 ## Agent 模块边界
 

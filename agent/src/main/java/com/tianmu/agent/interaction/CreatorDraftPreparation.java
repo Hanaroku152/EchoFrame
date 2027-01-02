@@ -22,6 +22,7 @@ public final class CreatorDraftPreparation {
     private static final Pattern CONFIG_DIAGNOSIS = Pattern.compile(
             "(?:是不是|是否|可能是|因为|原因是|误加到|错加到)[^，。！？]{0,18}用户(?:环境)?变量(?:里|中)?(?:而非|而不是|不是)系统(?:环境)?变量"
             + "|(?i:path)(?:变量)?(?:必须|只能)(?:加|配|设置|添加)(?:在|到)?系统(?:环境)?变量");
+    private static final Pattern NUMBER = Pattern.compile("[0-9]+(?:\\.[0-9]+)*");
     private final CreatorDraftStore drafts;
     public CreatorDraftPreparation(CreatorDraftStore drafts){this.drafts=drafts;}
     public static ToolCall normalize(ToolCall call) {
@@ -37,17 +38,34 @@ public final class CreatorDraftPreparation {
         var args = new LinkedHashMap<String,Object>(call.arguments()); args.put("items", normalized);
         return new ToolCall(call.name(),args,call.providerCallId(),call.providerGroupId(),call.assistantText(),call.reasoningContent());
     }
+    private static Set<String> numbers(String text) {
+        var result = new HashSet<String>();
+        var matcher = NUMBER.matcher(java.text.Normalizer.normalize(text,java.text.Normalizer.Form.NFKC));
+        while (matcher.find()) result.add(matcher.group());
+        return result;
+    }
     public static ToolArguments.Validation preflight(ToolCall call, ToolContext context) {
         var contract = context.analysisContract();
         boolean feedback = contract != null && !contract.textSources().isEmpty();
         var items = (List<?>) call.arguments().get("items");
         var issues = new ArrayList<ToolArguments.Issue>();
+        Set<String> supported = null;
+        if (context.hasViewerInput()) {
+            var facts = context.evidence(ToolArguments.text(call,"video_evidence_id")).videoContent();
+            if (facts!=null) {
+                // Resource IDs, frame timestamps and viewer guesses do not support numbers in the public text.
+                supported = numbers(facts.summary()+" "+facts.transcript());
+                for (var moment : facts.moments()) supported.addAll(numbers(moment.observation()));
+            }
+        }
         for (int i=0;i<items.size();i++) {
             var item = (Map<?,?>)items.get(i);
             String path = "items["+i+"].";
             if (!feedback && item.containsKey("feedback_topic_id"))
                 issues.add(new ToolArguments.Issue(path+"feedback_topic_id",ToolArguments.Problem.FEEDBACK_NOT_SELECTED));
             String text = ((String)item.get("text")).replaceAll("[\\s\\p{Z}\\p{Cf}]+","");
+            if (supported!=null && !supported.containsAll(numbers((String)item.get("text"))))
+                issues.add(new ToolArguments.Issue(path+"text",ToolArguments.Problem.UNSUPPORTED_NUMBER));
             if (COMMITMENT.matcher(text).find())
                 issues.add(new ToolArguments.Issue(path+"text",ToolArguments.Problem.AUTHOR_COMMITMENT));
             if (CONFIG_DIAGNOSIS.matcher(text).find())

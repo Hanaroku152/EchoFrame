@@ -9,6 +9,12 @@ public final class ConversationTopics {
     private static final Pattern GENERAL = Pattern.compile("什么是|是什么意思|解释|科普|(?:如何|怎样|怎么)(?:提高|提升|改善|增加|设计|分析|理解)|话术|开场白|通用建议|运营建议|互动建议");
     private static final Pattern DATA_ACTION = Pattern.compile("(?:请|帮我|给我|直接)(?:查询|查一下|统计|分析)|查询|统计|有多少|共有|总共|几条|生成.{0,12}报告|出.{0,8}报告");
     private static final Pattern VIDEO_CONTENT = Pattern.compile("画面|剧情|镜头|对白|(?:视频|片段).{0,12}(?:内容|讲了什么|发生了什么)|(?:看懂|看看|看一下|分析).{0,10}(?:视频|片段)");
+    private static final Pattern TUTORIAL_STEP = Pattern.compile(
+            "(?:配完了?|做完了?|完成后|安装后|接下来|下一步|这一步|那一步|这步|那步).{0,15}(?:做什么|怎么做|怎么验证|怎么确认|什么命令)"
+            + "|(?:失败|出错|报错).{0,8}(?:先查哪里|先检查什么|怎么排查)");
+    public static boolean tutorialStep(String text) {
+        return TUTORIAL_STEP.matcher(text).find() && !text.matches("(?s).*(?:评论|弹幕|留言|反馈|报告|发布|上传|审核).*");
+    }
     private static final Pattern VIEW_ACTION = Pattern.compile("分析|概括|描述|总结|讲了什么|发生了什么|看懂|看看|看一下|说明|是什么|有什么");
     private static final Pattern CURRENT_PLAYBACK = Pattern.compile("当前播放|当前片段|这段画面|解释(?:一下)?这里|刚才.{0,8}(?:这里|这一段|这段|这个片段)");
     // A comparison of filmmaking concepts has no video target. Require both explicit concepts.
@@ -25,6 +31,7 @@ public final class ConversationTopics {
         return !DATA_ACTION.matcher(text).find() && (GENERAL.matcher(text).find()
                 || COMPARISON.matcher(text).find() && !TARGET.matcher(text).find());
     }
-    public static boolean videoContent(String text) { return !general(text) && VIDEO_CONTENT.matcher(text).find() && VIEW_ACTION.matcher(text).find(); }
+    public static boolean videoContent(String text) { return !general(text) && (VIDEO_CONTENT.matcher(text).find() && VIEW_ACTION.matcher(text).find()
+            || tutorialStep(text) && DanmakuTarget.matcher(text).find()); }
     public static boolean currentPlayback(String text) { return CURRENT_PLAYBACK.matcher(text).find(); }
 }

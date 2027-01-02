@@ -36,7 +36,7 @@
     <template #goal-draft="{ proposal, runId }">
       <p v-if="receipt?.runId === runId" role="status">{{ receipt.text }}</p>
       <button v-else-if="proposal.action === 'CREATE'" type="button" class="review-task" :disabled="busy"
-        @click="start(proposal.video, runId)">{{ proposal.video ? '核对视频 ' + proposal.video + ' 的授权范围' : '选择要关注的视频' }}</button>
+        @click="start(proposal.video, runId, proposal.objective)">{{ proposal.video ? '核对视频 ' + proposal.video + ' 的授权范围' : '选择要关注的视频' }}</button>
       <button v-else-if="proposal.action === 'LIST'" type="button" class="review-task" @click="toggle">查看关注任务</button>
       <div v-else-if="operations[proposal.action]" class="task-proposal">
         <p>{{ operations[proposal.action].description }}</p>
@@ -50,7 +50,7 @@
     <p v-if="error" role="alert">{{ error }} <button @click="refresh" :disabled="busy">刷新</button></p>
     <template v-if="!settings && !editing && !busy && !error">
       <CompanionFindings v-if="active.length" ref="findings" :session-id="sessionId" :activity="tab === 'activity'" :goals="active" :chatting="chatting" />
-      <p v-else class="empty">{{ goals.length ? '暂时没有关注中的视频。你可以在任务里恢复关注。' : '我是 Echo Dots，想先看哪期视频的反馈？' }}</p>
+      <p v-else class="empty">{{ emptyMessage }}</p>
     </template>
     <div v-if="!editing && !busy && !error && (settings || !goals.length)" class="task-heading">
       <h2 v-if="settings">关注的视频</h2>
@@ -69,8 +69,10 @@
       <p v-else-if="picker.errorMessage" role="alert">{{ picker.errorMessage }}</p>
       <p v-else-if="!picker.items.length">没有找到视频，请更换关键词。</p>
       <el-button v-if="picker.hasMore" :disabled="picker.loading" @click="videos.fetchPage(query,true)">加载更多</el-button>
+      <label for="goal-objective">希望重点关注什么？（可选）</label>
+      <input id="goal-objective" maxlength="500" v-model="objective" placeholder="例如，新手在哪一步卡住了" @input="consent = false" />
       <p>授权期为 30 天。搭档会读取该视频的评论、父评论和弹幕，归纳观众遇到的问题。默认手动检查，在任务中开启自动检查后，退出登录也会继续。</p>
-      <p>反馈原文片段及弹幕播放位置将发送给 DeepSeek 模型服务。暂停或撤销可阻止后续读取，已发送的数据无法收回。搭档无权回复或发布。</p>
+      <p>关注重点、反馈原文片段及弹幕播放位置将发送给 DeepSeek 模型服务。暂停或撤销可阻止后续读取，已发送的数据无法收回。搭档无权回复或发布。</p>
       <label v-if="draftRun"><input type="checkbox" v-model="automatic" @change="consent = false" /> 同时开启自动检查，每 15 分钟检查一次</label>
       <label><input type="checkbox" v-model="consent" required /> 我同意以上用途和范围</label>
       <div class="actions">
@@ -83,10 +85,26 @@
       <div class="task-body">
         <h2>{{ g.title || '视频已不可用' }}</h2>
         <p>{{ g.state === 'ACTIVE' ? '关注至 ' + expiry(g.expiresUtc) : labels[g.state] }}</p>
+        <form v-if="editingId === g.id" @submit.prevent="update({ version: g.version, objective: objective.trim() }, g.id)">
+          <label for="edit-objective">关注重点</label>
+          <input id="edit-objective" maxlength="500" v-model="objective" placeholder="留空则关注全部问题" />
+          <p>关注重点会发送给 DeepSeek，保存后需重新开启自动检查。</p>
+          <button type="submit" :disabled="busy">保存重点</button>
+          <button type="button" @click="editingId = ''">取消</button>
+        </form>
+        <p v-else-if="g.objective" style="overflow-wrap:anywhere">{{ g.objective }}</p>
+        <form v-if="g.state === 'EXPIRED' && g.title" :key="g.version"
+          @submit.prevent="update({ version: g.version, renewConsent: true }, g.id)">
+          <p>续期 30 天，搭档将读取本视频的评论、父评论和弹幕，归纳观众遇到的问题。关注重点、反馈原文片段和弹幕位置将发给 DeepSeek，已发送的数据无法收回。仅限读取，自动检查需重新开启。</p>
+          <label><input type="checkbox" required /> 我同意以上用途和范围</label>
+          <button type="submit" :disabled="busy">重新授权</button>
+        </form>
         <CompanionSchedule v-if="g.state === 'ACTIVE'" :key="g.version" :goal="g" />
         <p v-if="g.state === 'PAUSED'">恢复后如需自动检查，请重新开启。</p>
       </div>
       <div class="actions">
+        <el-button v-if="['ACTIVE','PAUSED'].includes(g.state) && editingId !== g.id" :disabled="busy"
+          @click="editingId = g.id; objective = g.objective || ''">修改重点</el-button>
         <el-button v-if="g.state === 'ACTIVE'" :disabled="busy" @click="change(g,'PAUSED')">暂停</el-button>
         <el-button v-if="g.state === 'PAUSED'" :disabled="busy" @click="change(g,'ACTIVE')">恢复</el-button>
         <el-button v-if="g.state !== 'REVOKED'" type="danger" plain :disabled="busy" @click="change(g,'REVOKED')">撤销授权</el-button>
@@ -111,11 +129,17 @@ function expiry(utc) {
   const date = new Date(utc.replace(' ', 'T').slice(0,19) + 'Z')
   return date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 }
-const labels = { PAUSED: '已暂停', REVOKED: '已撤销', EXPIRED: '已过期，请重新创建', UNAVAILABLE: '不可用' }
+const labels = { PAUSED: '已暂停', REVOKED: '已撤销', EXPIRED: '授权已到期', UNAVAILABLE: '不可用' }
 const findings = ref(null)
 const goals = ref([]), busy = ref(false), error = ref(''), editing = ref(false)
 const settings = ref(false), home = ref(null)
 const active = computed(() => goals.value.filter(g => g.state === 'ACTIVE'))
+const emptyMessage = computed(() => {
+  if (!goals.value.length) return '我是 Echo Dots，想先看哪期视频的反馈？'
+  if (goals.value.some(g => g.state === 'EXPIRED')) return '授权已到期，检查已停止。请到任务中重新授权。'
+  if (goals.value.some(g => g.state === 'PAUSED')) return '检查已暂停，可在任务中恢复。'
+  return '暂时没有可检查的视频。请到任务中查看授权状态。'
+})
 const tab = ref('chat')
 const add = ref(null)
 const ideas = ref(false)
@@ -169,6 +193,7 @@ async function confirmTask(goal, action, runId) {
       receipt.value = { runId, text: '《' + goal.title + '》' + (labels[action] || '已恢复') + '。' }
   }
 }
+const objective = ref(''), editingId = ref('')
 const query = ref(''), video = ref(''), consent = ref(false)
 const picker = reactive({ items: [] })
 const videos = createVideoPickerSearch(picker, getMyVideos)
@@ -181,7 +206,9 @@ function search() {
   clearTimeout(timer)
   timer = setTimeout(() => videos.fetchPage(query.value), 250)
 }
-function start(target, runId) {
+function start(target, runId, focus = '') {
+  editingId.value = ''
+  objective.value = focus
   draftRun.value = runId || ''
   automatic.value = false
   ideas.value = false
@@ -197,6 +224,7 @@ function start(target, runId) {
   })
 }
 function close() {
+  editingId.value = ''
   ideas.value = false
   clearTimeout(timer)
   videos.cancel()
@@ -254,8 +282,8 @@ async function update(body, id) {
 function create(sessionId) {
   if (!consent.value || !video.value || busy.value) return
   const source = sessionId || null
-  if (pendingGoal?.video !== video.value || pendingGoal.sessionId !== source || (draftRun.value && pendingGoal.request !== draftRun.value))
-    pendingGoal = { video: video.value, consent: true, sessionId: source, request: draftRun.value || crypto.randomUUID() }
+  if (pendingGoal?.video !== video.value || pendingGoal.sessionId !== source || pendingGoal.objective !== (objective.value.trim() || undefined) || (draftRun.value && pendingGoal.request !== draftRun.value))
+    pendingGoal = { video: video.value, objective: objective.value.trim() || undefined, consent: true, sessionId: source, request: draftRun.value || crypto.randomUUID() }
   update(pendingGoal)
 }
 function change(goal, state) {

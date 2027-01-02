@@ -897,6 +897,8 @@ public final class FeedbackAnalysisService {
         int next=Math.min(matches,offset+records.size());
         var result=new LinkedHashMap<String,Object>(Map.of("query",query,"matches",records,"matched_records",matches,"snapshot_counts",asset.snapshot().counts(),"request",asset.request(),"data_as_of",asset.snapshot().dataAsOf(),
                 "coverage","MATCHED_RECORDS_ONLY","match_method","LITERAL_TEXT_OR_REPLY_CONTEXT","next_offset",next,"complete",next==matches));
+        if (matches==0 && FeedbackCompression.quickChatVersion(asset.request().rulesVersion()))
+            result.put("reading_guidance","本次按词检索没有命中。如已核对用户所问的原词，请直接说明检索范围、未找到对应原话、无法据此判断原因。不要反复换词或翻页，也不要断言没有同义反馈。");
         result.put("direct_text_matches",direct);
         result.put("context_only_matches",matches-direct);
         result.put("reply_context_scope","PARENT_CHAIN_ONLY");result.put("child_reply_presence","NOT_QUERIED");result.put("reply_counts_scope","SNAPSHOT_ANCESTOR_CHAINS_ONLY");

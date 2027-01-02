@@ -15,6 +15,23 @@ class CreatorDraftArgumentsTest {
         if (present) item.put("feedback_topic_id",topic);
         return new ToolCall(tool,Map.of("video_id",1001,"video_evidence_id","video-evidence","items",List.of(item)),"provider-id");
     }
+    @Test void findingDraftNumbersNeedVideoEvidenceBeforeTheAuthorReviewsThem() {
+        var context=mock(ToolContext.class);
+        var evidence=mock(com.tianmu.agent.core.AgentTypes.Evidence.class);
+        var video=mock(com.tianmu.agent.core.VideoContent.Facts.class);
+        when(context.hasViewerInput()).thenReturn(true);
+        when(context.evidence("v")).thenReturn(evidence);
+        when(evidence.videoContent()).thenReturn(video);
+        when(video.summary()).thenReturn("Windows x64 安装包");
+        when(video.transcript()).thenReturn("课程第一节");
+        when(video.moments()).thenReturn(List.of(new com.tianmu.agent.core.VideoContent.Moment(17000,"JDK 21")));
+        var draft=new ToolCall("prepare_comment_draft",Map.of("video_evidence_id","v","items",List.of(
+                Map.of("text","我用的是 JDK １７，和 21 都兼容。"),Map.of("text","这里演示 Windows x64 上的 JDK 21。"))));
+        assertEquals(List.of(new ToolArguments.Issue("items[0].text",ToolArguments.Problem.UNSUPPORTED_NUMBER)),
+                CreatorDraftPreparation.preflight(draft,context).issues());
+        when(context.hasViewerInput()).thenReturn(false);
+        assertTrue(CreatorDraftPreparation.preflight(draft,context).valid());
+    }
     @Test void flagsModelPromisesAndUnsupportedVideoClaimsEvenWithFeedbackSelected() {
         var context=mock(ToolContext.class);
         when(context.analysisContract()).thenReturn(new AnalysisContract(Set.of(AnalysisContract.Source.COMMENT),true));

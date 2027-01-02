@@ -23,6 +23,7 @@ public final class ToolArguments {
         UNEXPECTED_FIELD("Remove arguments not declared by this tool."),
         REQUIRED("Supply this required field."), STRING("Use a nonblank string."),
         AUTHOR_COMMITMENT("Remove promises to update, publish or send materials. Give useful advice now and leave future plans to the creator."),
+        UNSUPPORTED_NUMBER("Remove unverified numbers and version choices from the draft. Viewer guesses are not evidence. Say what cannot be confirmed and give a check based on visible facts."),
         UNSUPPORTED_DIAGNOSIS("Do not infer a configuration scope error. Suggest a check the viewer can verify without switching scope."),
         VIDEO_OVERCLAIM("Only sampled frames were checked. Describe only visible facts or give a check. Do not assume consecutive actions or infer omitted steps between frames."),
         VIDEO_READ("For video evidence retry with result_id only. Omit section, topic_id and original_id."),
