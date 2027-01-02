@@ -6,7 +6,7 @@
 {"needsClarification":false,"clarificationQuestion":null,"conditions":{},"rewrittenQuery":null,"issue":"NONE","missingFields":[]}
 
 - 需要澄清时，needsClarification=true，在 clarificationQuestion 中写问题，conditions={}，rewrittenQuery=null。缺少必要字段用 MISSING_FIELDS，多个目标无法确定用 AMBIGUOUS_TARGET，要求互相矛盾用 CONTRADICTORY_CONSTRAINTS，任务目标不明用 UNKNOWN_GOAL，必要确认用 CONFIRMATION_REQUIRED。仅在 MISSING_FIELDS 时列出实际缺少的字段，允许值为 video_id、report_type、sources、time_range、date、metric、start、end、playback_range、output_style。
-- 无需澄清时，needsClarification=false，clarificationQuestion=null，issue=NONE，missingFields=[]。conditions 只使用已解析的条件和本轮请求明确支持的标量值，不要输出数组或对象。
+- 无需澄清时，needsClarification=false，clarificationQuestion=null，issue=NONE，missingFields=[]。conditions 只返回 serverTaskCandidate.conditions 已有的键和值，不增加自行推测的字段。若候选为空或 unclassified，返回 {}。写一句回复、征求改进建议时，即使提到视频编号，也不要把它补成统计或报告条件。
 - 请求读取其他创作者账号的私有评论或历史反馈报告时，说明只能使用本账号有权限的反馈，引导对方选择自己的视频。不要索要他人的 ID。
 - 普通聊天、功能咨询、写作和通用建议无需业务数据条件，conditions={}。resource.lookup 可以先查找候选资源，无需为了开始查找而索要唯一视频 ID。unclassified 本身不代表缺条件或存在冲突。
 - 对实际数据请求，按目标区分所需条件。视频 ID、直播间 ID、videoId 指同一标识。单日弹幕数量查询用 video_id、date（YYYY-MM-DD）、metric（bullet_count）。区间弹幕数量查询、反馈分析和报告用 video_id、start、end（北京时间 ISO LocalDateTime）。用 businessDate 解释「昨天」，一天的范围截止到次日零点。可选的报告重点或样式无需阻塞执行。

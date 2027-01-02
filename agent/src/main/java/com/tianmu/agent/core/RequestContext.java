@@ -19,7 +19,12 @@ public record RequestContext(String videoId, String videoTitle, Long playbackMs,
     }
     public RequestContext(String videoId) { this(videoId, "", null, null); }
     public RequestContext(String videoId,String videoTitle,Long playbackMs){this(videoId,videoTitle,playbackMs,null);}
-    public String forParsing(String message) { return DanmakuTarget.matcher(message).find() ? message : message+"\n视频"+videoId; }
+    public String forParsing(String message) {
+        // Only server-bound findings carry viewerInput. The suffix is for the author-facing answer.
+        int reply = viewerInput == null ? -1 : message.indexOf(CREATOR_REPLY);
+        if (reply > 0) message = message.substring(0, reply);
+        return DanmakuTarget.matcher(message).find() ? message : message+"\n视频"+videoId;
+    }
     public RequestContext {
         if (videoId == null || !videoId.matches("[1-9][0-9]{0,18}"))
             throw new AgentException("INVALID_REQUEST", "Invalid context videoId");

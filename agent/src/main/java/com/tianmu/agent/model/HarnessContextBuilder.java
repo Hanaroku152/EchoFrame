@@ -214,7 +214,12 @@ public final class HarnessContextBuilder {
                 && context.reportState() != null && context.task() != null && context.task().specification().reading() != null
                 && context.task().specification().reading().reportRequired();
         List<Map<String,Object>> out=new ArrayList<>();
-        for(var prior:history) if(Set.of("user","assistant").contains(prior.role())) out.add(message(prior.role(),prior.text()));
+        var sourcePage=context.memory().environment();
+        boolean finding=sourcePage!=null && sourcePage.viewerInput()!=null;
+        // A card starts from its own evidence. A quoted follow-up may explicitly refer to the conversation.
+        boolean standaloneFinding=finding && !context.message().contains(RequestContext.CREATOR_REPLY);
+        if (!standaloneFinding) for(var prior:history)
+            if(Set.of("user","assistant").contains(prior.role())) out.add(message(prior.role(),prior.text()));
         var parts=new ArrayList<ContextEnvelope.Part>();
         parts.add(part(ContextEnvelope.Slot.SYSTEM_PROMPT,Map.of("text",legacy?instruction:stablePrompt(instruction,context,working.path("compactTools").asBoolean()))));
         if(!context.availableTools().isEmpty()) {
@@ -242,14 +247,12 @@ public final class HarnessContextBuilder {
         var previous=context.memory().focus();
         String current=context.task()!=null ? context.task().originalQuery()
                 : context.preparation()!=null ? context.preparation().originalQuery() : context.message();
-        var sourcePage=context.memory().environment();
-        boolean finding=sourcePage!=null && sourcePage.viewerInput()!=null;
         int replyAt=finding ? current.indexOf(RequestContext.CREATOR_REPLY) : -1;
-        if(working.has("selectedTopic")) {
+        if(!standaloneFinding && working.has("selectedTopic")) {
             focus.put("topic",working.path("selectedTopic").asText());
             if(working.has("previousAnswer"))focus.put("previous_assistant_answer",working.path("previousAnswer").asText());
             if(working.has("previousExample"))focus.put("previous_example",working.path("previousExample").asText());
-        } else if(!working.path("selectedOnly").asBoolean() && previous!=null && !previous.request().equals(current))focus.put("current_focus",data(previous));
+        } else if(!working.path("selectedOnly").asBoolean() && !standaloneFinding && previous!=null && !previous.request().equals(current))focus.put("current_focus",data(previous));
         if(context.preparation()!=null) {
             var prep=context.preparation();
             if (compactReport) {
@@ -297,7 +300,7 @@ public final class HarnessContextBuilder {
             if(finding) contract.put("finding_guidance",
                     "观众给出的选项、上轮建议和示例都不能证明作者实际用过什么。先用本轮视频材料核实。"
                     +"材料没给出具体版本、数值或效果时，连举例也不要代填、猜选或保证兼容。"
-                    +"先说从这段画面还不能确定什么，再给一个可执行的核对办法。不要让观众按他正在询问的未知信息操作。");
+                    +"只回应当前问题。上一轮的草稿、建议和其他视频不是这期的证据。缺少事实时直接说能确认的部分，给出一个核对办法。不要留填空或代作者承诺。");
             if(replyAt>=0) {
                 // The stored routing instruction identifies the video, but is not the creator's question.
                 current=current.substring(replyAt+RequestContext.CREATOR_REPLY.length());
@@ -335,7 +338,7 @@ public final class HarnessContextBuilder {
             long start=working.path("historyStart").asLong();
             segments=segments.stream().filter(segment->segment.fromSequence()<start).toList();
         }
-        if(!working.path("selectedOnly").asBoolean() && !segments.isEmpty() && !ConversationTopics.switchesTopic(context.message()))conversation.put("compaction",Map.of("segments",data(segments),"completeness","PARTIAL_READBACK_AVAILABLE"));
+        if(!working.path("selectedOnly").asBoolean() && !standaloneFinding && !segments.isEmpty() && !ConversationTopics.switchesTopic(context.message()))conversation.put("compaction",Map.of("segments",data(segments),"completeness","PARTIAL_READBACK_AVAILABLE"));
         parts.add(part(ContextEnvelope.Slot.CURRENT_CONTEXT,conversation));
         var envelope=new ContextEnvelope("1.0",context.finalizing()?ContextEnvelope.Phase.FINALIZATION:ContextEnvelope.Phase.LOOP,"context-v1",parts);
         return new NativeContextProjector(working.path("canonical").asBoolean()?json.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS):json,policy).project(envelope,false,legacy?-1:currentUserIndex);
