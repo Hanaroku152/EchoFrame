@@ -7,7 +7,7 @@
     </button>
     <template v-else-if="!isActivity">
     <div class="bar">
-      <h2 aria-live="polite">{{ isTodos ? (pending.length ? '待办 · ' + pending.length + ' 条' : '暂时没有待办') : headline }}</h2>
+      <h2 aria-live="polite">{{ isTodos ? (pending.length ? '待办 · ' + pending.length + ' 条' : incomplete ? '部分视频尚未核对' : '暂时没有待办') : headline }}</h2>
       <button v-if="others.length && isTodos" class="quiet" :aria-expanded="showOthers" @click="showOthers = !showOthers">
         {{ showOthers ? '收起已处理' : '已处理 ' + others.length }}
       </button>
@@ -136,11 +136,13 @@
 /* global defineProps, defineEmits, defineExpose */
 import { timestamp } from '@/agent/delivery-timeline.mjs'
 import {
+  CHECK_OUTCOME_LABELS,
   RESPONSE_LABELS,
   applyFindingResponse,
   buildChatDeliveries,
   collectFindings,
   formatSourceCounts,
+  isCheckOutcomeIncomplete,
   partitionFindings,
   selectPrimaryCard,
 } from '@/agent/echo-todos.mjs'
@@ -155,7 +157,7 @@ function actionLabel({ action, status, draftState }) {
   const result = { SUCCEEDED: action === 'CHECK' ? '已完成' : '未生成草稿', NEEDS_INPUT: '待补充', FAILED: '未完成', CANCELLED: '已取消', WAITING_OPERATION: '待确认' }[status]
   return kind + ' · ' + (draft || result || '进行中')
 }
-const labels = { AUTO_LIMIT: '自动检查额度已用完，仍可手动检查', FAILED: '检查失败，请重试', RUNNING: '正在检查', MORE: '还有反馈待核对', DEFERRED: '今天的检查次数已用完，明天继续', DONE: '检查完成' }
+const labels = CHECK_OUTCOME_LABELS
 const props = defineProps({ goals: { type: Array, required: true }, chatting: Boolean, activity: Boolean, mode: { type: String, default: '' }, sessionId: String })
 const emit = defineEmits(['open-todos', 'finding-updated'])
 const isActivity = computed(() => props.mode === 'activity' || (!props.mode && props.activity))
@@ -241,7 +243,7 @@ watch(() => props.sessionId, () => {
 const incomplete = computed(() => error.value || props.goals.some(g => {
   const summary = summaries.value.get(g.id)
   const latest = summary?.activity[0]
-  return summary?.automaticPaused || (latest && latest.outcome !== 'DONE')
+  return summary?.automaticPaused || (latest && isCheckOutcomeIncomplete(latest.outcome))
 }))
 const headline = computed(() => busy.value ? '正在核对反馈…' : pending.value.length
   ? (incomplete.value ? '已发现 ' + pending.value.length + ' 个问题，部分视频尚未核对' : '有 ' + pending.value.length + ' 个问题值得看看。')

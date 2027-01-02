@@ -241,15 +241,28 @@ export async function getMyVideos(params = {}, signal) {
   return (await request(myVideosPath(params), { signal })).json()
 }
 
+export async function companionConsent(version, signal) {
+  const response = await request('/api/creator/companion/consent', {
+    signal,
+    ...(version ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version }) } : {}),
+  })
+  return response.json()
+}
+
 export async function companionGoals(body, id, signal) {
-  if (body?.consent) {
+  if (body?.video !== undefined) {
     const { request: key, ...goal } = body
     return request('/api/agent/companion/' + encodeURIComponent(key) + '/create', {
       signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(goal),
     })
   }
+  if (id && body?.objective !== undefined) {
+    return request('/api/agent/companion/' + encodeURIComponent(id) + '/objective', {
+      signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+  }
   const response = await request('/api/creator/companion' + (id ? '/' + encodeURIComponent(id) : '') +
-    (body?.renewConsent ? '/renew' : body?.objective !== undefined ? '/objective' : ''), {
+    (body?.renewConsent ? '/renew' : ''), {
     signal,
     ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
   })

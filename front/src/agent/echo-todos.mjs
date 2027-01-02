@@ -4,6 +4,26 @@ export const RESPONSE_LABELS = Object.freeze({
   MUTED: '已静音',
 })
 
+export const CHECK_OUTCOME_LABELS = Object.freeze({
+  AUTO_LIMIT: '自动检查额度已用完，仍可手动检查',
+  FAILED: '检查失败，请重试',
+  FORMAT_ERROR: '部分反馈未能完成归类，稍后会自动重试',
+  RUNNING: '正在检查',
+  MORE: '还有反馈待核对',
+  DEFERRED: '今天的检查次数已用完，明天继续',
+  DONE: '检查完成',
+})
+
+// Normal paging (MORE), daily quota (AUTO_LIMIT/DEFERRED), running, and format errors
+// must never be misreported as service failures and must never prematurely claim "no issues".
+export function isCheckOutcomeIncomplete(outcome) {
+  return Boolean(outcome) && outcome !== 'DONE'
+}
+
+export function isCheckOutcomeFailure(outcome) {
+  return outcome === 'FAILED'
+}
+
 export function findingKey(goalId, findingId) {
   return `${goalId}:${findingId}`
 }

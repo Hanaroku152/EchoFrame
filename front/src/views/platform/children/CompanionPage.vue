@@ -110,12 +110,12 @@
       <el-button v-if="picker.hasMore" :disabled="picker.loading" @click="videos.fetchPage(query,true)">加载更多</el-button>
       <label for="goal-objective">希望重点关注什么？（可选）</label>
       <input id="goal-objective" maxlength="500" v-model="objective" placeholder="例如，新手在哪一步卡住了" @input="consent = false" />
-      <p>授权期为 30 天。搭档会读取该视频的评论、父评论和弹幕，归纳观众遇到的问题。默认手动检查，在任务中开启自动检查后，退出登录也会继续。</p>
-      <p>关注重点、反馈原文片段及弹幕播放位置将发送给 DeepSeek 模型服务。暂停或撤销可阻止后续读取，已发送的数据无法收回。搭档无权回复或发布。</p>
-      <label v-if="draftRun"><input type="checkbox" v-model="automatic" @change="consent = false" /> 同时开启自动检查，每 15 分钟检查一次</label>
-      <label><input type="checkbox" v-model="consent" required /> 我同意以上用途和范围</label>
+      <p v-if="!accountConsented">首次启用说明：Echo-Dots 会继承当前账号权限并逐视频校验归属，读取所选视频的评论、父评论、弹幕原文片段及播放位置，连同关注重点发送给 {{ consentProvider }} 模型服务以归纳观众问题。公开回复或发布仍须你单独确认；暂停或撤销可阻止后续读取，已发送的数据无法收回。</p>
+      <p v-else>将继承当前账号的跟进权限并校验该视频归属，无需重复签署或 30 天续签；公开回复或发布仍须单独确认。</p>
+      <label v-if="draftRun"><input type="checkbox" v-model="automatic" @change="!accountConsented && (consent = false)" /> 同时开启自动检查，每 15 分钟检查一次</label>
+      <label v-if="!accountConsented"><input type="checkbox" v-model="consent" required /> 我已知晓模型接收方（{{ consentProvider }}）和数据用途，确认首次启用</label>
       <div class="actions">
-        <el-button native-type="submit" type="primary" :disabled="busy || sessionPending || !consent || !video">授权并关注</el-button>
+        <el-button native-type="submit" type="primary" :disabled="busy || sessionPending || (!accountConsented && !consent) || !video">开始关注</el-button>
         <el-button :disabled="busy" @click="close">取消</el-button>
       </div>
     </form>
@@ -123,11 +123,11 @@
     <article class="panel-card" v-for="g in settings && !editing ? goals : []" :key="g.id">
       <div class="task-body">
         <h2>{{ g.title || '视频已不可用' }}</h2>
-        <p>{{ g.state === 'ACTIVE' ? '关注至 ' + expiry(g.expiresUtc) : labels[g.state] }}</p>
+        <p>{{ g.state === 'ACTIVE' ? (isNativeExpiry(g.expiresUtc) ? '持续关注中' : '关注至 ' + expiry(g.expiresUtc)) : labels[g.state] }}</p>
         <form v-if="editingId === g.id" @submit.prevent="update({ version: g.version, objective: objective.trim() }, g.id)">
           <label for="edit-objective">关注重点</label>
           <input id="edit-objective" maxlength="500" v-model="objective" placeholder="留空则关注全部问题" />
-          <p>关注重点会发送给 DeepSeek，保存后需重新开启自动检查。</p>
+          <p>关注重点会发送给 {{ consentProvider }}，保存后保留当前自动检查设置。</p>
           <button type="submit" :disabled="busy">保存重点</button>
           <button type="button" @click="editingId = ''">取消</button>
         </form>
@@ -161,10 +161,16 @@ import AgentWorkspace from '@/views/agent/AgentWorkspace.vue'
 import { nextTick, computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import CompanionFindings from './CompanionFindings.vue'
 import CompanionSchedule from './CompanionSchedule.vue'
-import { agentUser, companionGoals, companionSchedule, getMyVideos } from '@/api/agent'
+import { agentUser, companionConsent, companionGoals, companionSchedule, getMyVideos } from '@/api/agent'
 import { createVideoPickerSearch } from '@/agent/video-picker.mjs'
 import { buildReturnLocation } from '@/agent/drawer-handoff.mjs'
-import { buildDirectGoalPayload, classifyGoalProposal, formatGoalReceipt } from '@/agent/echo-goal-proposal.mjs'
+import {
+  buildDirectGoalPayload,
+  classifyGoalProposal,
+  formatGoalReceipt,
+  isNativeExpiry,
+  needsConsentConfirmation,
+} from '@/agent/echo-goal-proposal.mjs'
 import { useAssistantStore } from '@/store/assistant'
 
 function expiry(utc) {
@@ -174,6 +180,9 @@ function expiry(utc) {
 const labels = { PAUSED: '已暂停', REVOKED: '已撤销', EXPIRED: '授权已到期', UNAVAILABLE: '不可用' }
 const findings = ref(null)
 const goals = ref([]), busy = ref(false), error = ref(''), editing = ref(false)
+const consentStatus = ref(null)
+const accountConsented = computed(() => !needsConsentConfirmation(consentStatus.value))
+const consentProvider = computed(() => consentStatus.value?.provider || 'DeepSeek')
 const settings = ref(false), home = ref(null)
 const active = computed(() => goals.value.filter(g => g.state === 'ACTIVE'))
 const assistant = useAssistantStore()
@@ -231,11 +240,16 @@ function dismissProposal(runId) {
 }
 async function directCreateGoal(proposal, runId, sessionId) {
   if (busy.value) return
+  if (!accountConsented.value) {
+    start(proposal.video, runId, proposal.objective || '')
+    return
+  }
   const payload = buildDirectGoalPayload({
     video: proposal.video,
     objective: proposal.objective,
     sessionId,
     runId,
+    consent: false,
   })
   if (!payload) return
   autoCreatingRunId.value = runId
@@ -359,30 +373,37 @@ async function update(body, id) {
       const schedule = automatic.value
       const result = await companionGoals(body, id, signal)
       if (signal.aborted) return
-      if (body.consent && runId) {
-        let text = '已关注视频 ' + body.video + '，可在任务中手动检查。'
-        if (schedule) {
-          try {
-            const goal = { id: await result.json(), version: 1 }
-            const state = await companionSchedule(goal,signal,true)
-            if (state.state !== 'ACTIVE') throw new Error()
-            text = '已关注视频 ' + body.video + '，每 15 分钟自动检查一次。'
-          } catch { text = '已关注，自动检查状态未确认，请在任务中核对。' }
+      if (body.video !== undefined) {
+        if (body.consent) consentStatus.value = { ...(consentStatus.value || {}), consented: true, provider: consentProvider.value }
+        if (runId) {
+          let text = '已关注视频 ' + body.video + '，可在任务中手动检查。'
+          if (schedule) {
+            try {
+              const goal = { id: await result.json(), version: 1 }
+              const state = await companionSchedule(goal,signal,true)
+              if (state.state !== 'ACTIVE') throw new Error()
+              text = '已关注视频 ' + body.video + '，每 15 分钟自动检查一次。'
+            } catch { text = '已关注，自动检查状态未确认，请在任务中核对。' }
+          }
+          if (signal.aborted) return
+          receipt.value = { runId, text }
         }
-        if (signal.aborted) return
-        receipt.value = { runId, text }
+        pendingGoal = null
       }
-      if (body.consent) pendingGoal = null
       close()
     }
-    const data = await companionGoals(null, null, signal)
+    const [data, status] = await Promise.all([
+      companionGoals(null, null, signal),
+      companionConsent(null, signal).catch(() => consentStatus.value),
+    ])
     if (!signal.aborted) {
       goals.value = data
-      if (body?.consent) { settings.value = false; tab.value = 'chat' }
+      if (status) consentStatus.value = status
+      if (body?.video !== undefined) { settings.value = false; tab.value = 'chat' }
     }
   } catch {
     if (!signal.aborted) {
-      if (body?.consent && pendingGoal) {
+      if (body?.video !== undefined && pendingGoal) {
         error.value = '暂时无法确认是否已关注，请重试。'
         return
       }
@@ -395,10 +416,11 @@ async function update(body, id) {
   }
 }
 function create(sessionId) {
-  if (!consent.value || !video.value || busy.value) return
+  if ((!accountConsented.value && !consent.value) || !video.value || busy.value) return
   const source = sessionId || null
+  const needConsent = !accountConsented.value
   if (pendingGoal?.video !== video.value || pendingGoal.sessionId !== source || pendingGoal.objective !== (objective.value.trim() || undefined) || (draftRun.value && pendingGoal.request !== draftRun.value))
-    pendingGoal = { video: video.value, objective: objective.value.trim() || undefined, consent: true, sessionId: source, request: draftRun.value || crypto.randomUUID() }
+    pendingGoal = { video: video.value, objective: objective.value.trim() || undefined, consent: needConsent, sessionId: source, request: draftRun.value || crypto.randomUUID() }
   update(pendingGoal)
 }
 function change(goal, state) {
@@ -409,6 +431,7 @@ function refresh() { update() }
 function reset() {
   receipt.value = null
   pendingGoal = null
+  consentStatus.value = null
   controller?.abort()
   settings.value = false
   close()

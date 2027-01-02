@@ -952,9 +952,22 @@ class MysqlStorageIntegrationTest {
         resumed.run(UUID.randomUUID(),1,model,control);
         assertEquals(List.of("bad,good","fresh","bad","good"),seen);
         assertEquals(2,resumed.findings().size());
+        assertEquals("FORMAT_ERROR",db.queryForObject(
+                "SELECT outcome FROM agent_companion_check WHERE goal_id=? ORDER BY started_at DESC LIMIT 1 OFFSET 2",
+                String.class,goal.toString()));
+        // Exhaust the single-item retry cap (MAX_ITEM_RETRIES = 3) and verify poison item stops retrying.
+        for (int attempt=2; attempt<=MysqlCompanionChecks.MAX_ITEM_RETRIES; attempt++) {
+            db.update("UPDATE agent_companion_evidence SET retry_after=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE goal_id=? AND feedback_id=1",goal.toString());
+            assertThrows(CompanionClassifier.InvalidBatch.class,()->resumed.run(UUID.randomUUID(),1,model,control));
+        }
+        assertTrue(db.queryForObject("SELECT retry_exhausted FROM agent_companion_evidence WHERE goal_id=? AND feedback_id=1",Boolean.class,goal.toString()));
+        int callsBefore = seen.size();
+        resumed.run(UUID.randomUUID(),1,model,control);
+        assertEquals(callsBefore,seen.size());
+        // Editing the poison item resets retry_count and retry_exhausted.
         rows.set(0,new MysqlCompanionChecks.Row(1,"edited",null,null,"a".repeat(64)));
         resumed.run(UUID.randomUUID(),1,model,control);
-        assertEquals("edited",seen.get(4));
+        assertEquals("edited",seen.get(seen.size()-1));
     }
 
     @Test void companionBackgroundReservesLastDailyCallAndSharesManualAdmission() throws Exception {

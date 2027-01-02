@@ -213,7 +213,9 @@ async function run() {
             { source: 'COMMENT', text: '找不到 Path 的位置', playbackMs: null },
             { source: 'DANMAKU', text: '这一步怎么设置？', playbackMs: 125000 }], comments: 3, danmaku: 1
         } })
-        if (pathname.startsWith('/api/creator/companion') || pathname.endsWith('/create')) {
+        if (pathname === '/api/creator/companion/consent')
+          return route.fulfill({ json: { consented: goals.length > 0, provider: 'DeepSeek' } })
+        if (pathname === '/api/agent/companion/goal/objective' || pathname.startsWith('/api/creator/companion') || pathname.endsWith('/create')) {
           if (request.method() === 'GET') return route.fulfill({ json: goals.length && !checked
             ? [...goals, { id: 'next', video: '456', title: 'Java 入门 04', expiresUtc: '2027-02-01 12:00', version: 1, state: 'ACTIVE' }] : goals })
           const data = request.postDataJSON()
@@ -225,7 +227,6 @@ async function run() {
           if (pathname.endsWith('/objective')) {
             expect(data).toEqual({ version: goals[0].version, objective: '安装步骤' })
             Object.assign(goals[0], { objective: data.objective, version: data.version + 1 })
-            automatic = false
             return route.fulfill({ json: {} })
           }
           if (data.consent) {
@@ -268,14 +269,14 @@ async function run() {
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'empty-' + width + '.png') })
       await button('选择视频').click()
       await page.getByLabel('授权视频').selectOption('123', { timeout: 6000 })
-      await expect(button('授权并关注')).toBeDisabled()
+      await expect(button('开始关注')).toBeDisabled()
       await page.getByRole('checkbox').check()
       await expect(page.locator('section.companion')).toContainText('DeepSeek')
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'grant-' + width + '.png') })
-      await button('授权并关注').click()
+      await button('开始关注').click()
       await expect(page.getByText(/暂时无法确认是否已关注/)).toBeVisible()
-      await button('授权并关注').click()
+      await button('开始关注').click()
       await button('立即检查').click()
       await expect(page.getByText(/检查状态未确认/)).toBeVisible()
       await button('刷新').click()
@@ -484,6 +485,7 @@ async function run() {
       await page.locator('#edit-objective').fill('安装步骤')
       await button('保存重点').click()
       await expect(page.getByText('安装步骤', {exact:true})).toBeVisible()
+      await expect(auto).toBeChecked()
       await button('暂停').click()
       await button('恢复').click()
       await expect(button('暂停')).toBeVisible()
@@ -601,11 +603,11 @@ async function run() {
         await expect(page.getByLabel('授权视频')).toHaveValue('123')
         await expect(page.locator('#goal-objective')).toHaveValue('下载版本')
         await page.locator('#goal-objective').fill('JDK 下载版本')
-        await expect(button('授权并关注')).toBeDisabled()
+        await expect(button('开始关注')).toBeDisabled()
         expect(confirmed).toBe(0)
         await page.getByLabel(/同时开启自动检查/).check()
-        await page.getByLabel(/我同意以上用途/).check()
-        await button('授权并关注').click()
+        await page.getByLabel(/我已知晓模型接收方/).check()
+        await button('开始关注').click()
         await expect(page.getByText(/已关注视频 123，每 15 分钟/)).toBeVisible()
         expect(confirmed).toBe(1)
         expect(automatic).toBe(true)

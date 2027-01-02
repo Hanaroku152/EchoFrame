@@ -17,6 +17,12 @@ public record CompanionCheckController(CompanionCheckService service) {
         return service.create(id,input,auth);
     }
 
+    @PostMapping("/objective")
+    public Map<String, Long> editObjective(@PathVariable UUID id, @RequestBody CompanionCheckService.Edit input,
+                                           @RequestHeader("Authorization") String auth) {
+        return Map.of("version", service.editObjective(id, input, auth));
+    }
+
     @GetMapping("/schedule")
     public Map<String,String> schedule(@PathVariable UUID id,@RequestParam long version,
                                        @RequestHeader("Authorization") String auth) {

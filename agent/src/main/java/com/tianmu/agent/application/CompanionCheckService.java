@@ -68,19 +68,37 @@ public final class CompanionCheckService {
     }
 
     public record Create(long video, boolean consent, UUID sessionId,String objective) {}
+    public record Edit(long version, String objective) {}
 
     public UUID create(UUID request, Create input, String auth) {
         if (!auth.startsWith("Bearer ")) throw new AgentException("UNAUTHORIZED","Login required");
-        if (!input.consent() || input.video()<=0) throw new AgentException("INVALID_REQUEST","Consent and video required");
+        if (input.video()<=0) throw new AgentException("INVALID_REQUEST","Video required");
         var owner = identity.authenticate(auth.substring(7));
         UUID id = origins.reserve(owner,request,input.video(),input.sessionId());
         var body = new LinkedHashMap<String,Object>();
         body.put("video",input.video());
-        body.put("consent",true);
+        body.put("consent",input.consent());
         if (input.objective()!=null) body.put("objective",input.objective());
         var result = call("/creator/companion/"+id+"/create",auth,body);
         if (!id.toString().equals(result.asText())) throw unavailable();
         return id;
+    }
+
+    public long editObjective(UUID id, Edit input, String auth) {
+        if (input == null || input.objective() == null)
+            throw new AgentException("INVALID_REQUEST", "Objective required");
+        if (!auth.startsWith("Bearer ")) throw new AgentException("UNAUTHORIZED", "Login required");
+        var owner = identity.authenticate(auth.substring(7));
+        long video = grantedVideo(auth, id, input.version(), null, Set.of("ACTIVE", "PAUSED"));
+        var goal = new Goal(id, input.version(), video, owner.tenantId(), owner.userId());
+        var body = new LinkedHashMap<String, Object>();
+        body.put("version", input.version());
+        body.put("objective", input.objective());
+        var result = call("/creator/companion/" + id + "/objective", auth, body);
+        long nextVersion = result != null && result.canConvertToLong() && result.asLong() > input.version()
+                ? result.asLong() : input.version() + 1;
+        schedule.preservePreference(goal, nextVersion);
+        return nextVersion;
     }
 
     public void check(UUID id, long version, UUID request,
@@ -176,6 +194,14 @@ public final class CompanionCheckService {
             }
             if (inboxEnabled) new MysqlCompanionInbox(db,goal,reader,Clock.systemUTC()).refresh();
             schedule.complete(job);
+        } catch (com.tianmu.agent.feedback.CompanionClassifier.InvalidBatch formatError) {
+            try {
+                // Model format errors isolate bad items without incrementing the service-failure pause counter.
+                schedule.retry(job, true);
+            } catch (ConcurrentModificationException lost) {
+                // A replacement lease or an explicit stop already owns the outcome.
+            }
+            throw formatError;
         } catch (RuntimeException ex) {
             try {
                 schedule.retry(job,ex instanceof MysqlCompanionChecks.Busy || cancellation.cancelled());
@@ -356,12 +382,16 @@ public final class CompanionCheckService {
     }
 
     private long grantedVideo(String auth, UUID id,long version,Map<UUID,Long> versions) {
+        return grantedVideo(auth, id, version, versions, Set.of("ACTIVE"));
+    }
+
+    private long grantedVideo(String auth, UUID id,long version,Map<UUID,Long> versions,Set<String> allowedStates) {
         var goals = call("/creator/companion",auth,null);
         if (versions!=null) for (var goal : goals)
             versions.put(UUID.fromString(goal.path("id").asText()),goal.path("version").asLong());
         for (var goal : goals)
             if (id.toString().equals(goal.path("id").asText()) && version==goal.path("version").asLong()
-                    && "ACTIVE".equals(goal.path("state").asText()) && goal.path("video").asLong()>0)
+                    && allowedStates.contains(goal.path("state").asText()) && goal.path("video").asLong()>0)
                 return goal.get("video").asLong();
         throw unavailable();
     }

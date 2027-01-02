@@ -15,18 +15,31 @@ export function classifyGoalProposal(proposal) {
   return { kind: 'MANAGE', action, video, objective, candidates }
 }
 
-export function buildDirectGoalPayload({ video, objective, sessionId, runId }) {
+export function buildDirectGoalPayload({ video, objective, sessionId, runId, consent = true }) {
   const cleanVideo = String(video || '').trim()
   if (!cleanVideo) return null
   const cleanObjective = typeof objective === 'string' ? objective.trim() : ''
   const payload = {
     video: cleanVideo,
-    consent: true,
+    consent: Boolean(consent),
     sessionId: sessionId || null,
     request: runId || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
   }
   if (cleanObjective) payload.objective = cleanObjective
   return payload
+}
+
+export function isNativeExpiry(expiresUtc) {
+  return typeof expiresUtc === 'string' && expiresUtc.startsWith('9999-')
+}
+
+export function needsConsentConfirmation(status) {
+  if (!status || typeof status !== 'object') return true
+  if (!status.consented) return true
+  if (status.requiredVersion && status.acceptedVersion && status.requiredVersion !== status.acceptedVersion) {
+    return true
+  }
+  return false
 }
 
 export function formatGoalReceipt({ video, title, objective }) {
